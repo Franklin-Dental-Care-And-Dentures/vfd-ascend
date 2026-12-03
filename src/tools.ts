@@ -11,6 +11,7 @@ import { cancel, confirm, noteOnAppointment, reschedule } from './changes.ts';
 import { sendForms, type FormPoster } from './forms.ts';
 import { findPatient, strikeCount } from './lookup.ts';
 import { createPatient, type Caller, type NewPatient } from './patients.ts';
+import { lookTestPatient } from './look.ts';
 
 export type Tool = { name: string; description: string; inputSchema: Record<string, unknown> };
 export type Result = Record<string, unknown>;
@@ -57,6 +58,8 @@ export function useAscend(s: Caller & FormPoster): void {
   HANDLERS.set('set_status', async (a) => confirm(s, a));
   HANDLERS.set('note_on_appointment', async (a) => noteOnAppointment(s, a));
   HANDLERS.set('send_forms', async (a) => sendForms(s, a));
+  // Look only, made-up patient only, called by name and not in the tool list (APPROVALs 62591, 62595).
+  HANDLERS.set('look_test_patient', async (a) => lookTestPatient(s, a));
 }
 
 export async function callTool(name: string, args: Record<string, unknown>, meta: { caller_id?: string } = {}):
