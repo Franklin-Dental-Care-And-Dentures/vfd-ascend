@@ -164,7 +164,9 @@ export class AscendSession {
     await page.fill('#username', readFileSync(USER_FILE, 'utf8').trim());
     await page.click('#continue');
     const password = page.locator('#password');
-    await password.waitFor({ state: 'visible', timeout: 20000 });
+    // APPROVAL 68163: Ascend hands the password step to Henry Schein One (auth.henryscheinone.com); that page once
+    // took longer than 20 s to show its password box (2026-12-10 09:26 ET) and the sign-in counted as failed.
+    await password.waitFor({ state: 'visible', timeout: 60000 });
     await password.fill(readFileSync(PASS_FILE, 'utf8').trim());
     const submittedOn = this.#where().host;
     await submitPassword(page);
