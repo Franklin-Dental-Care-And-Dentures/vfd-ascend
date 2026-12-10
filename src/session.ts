@@ -33,6 +33,17 @@ export const pathOnly = (p: string) => p.split('?')[0];
 // Login, which Ascend handed the password step to by 15:28 ET 2026-11-19) has no #send and two submit buttons named
 // "action": the first is a hidden default button with pointer-events none, so clicking the first visible submit hangs
 // (TEST 51373). Enter in the password field submits either form once, through the form's own default button.
+// Where a page is (host and path, never the query, which can hold a sign-in state) and the kinds and names of its
+// visible fields and buttons, never their values: what a stuck sign-in records (APPROVAL 68229).
+export async function pagePlace(page: Page): Promise<string> {
+  const u = new URL(page.url() || 'about:blank');
+  const fields = await page.evaluate(() => Array.from(document.querySelectorAll('input, button'))
+    .filter((el) => (el as HTMLElement).getBoundingClientRect().width > 0)
+    .map((el) => `${(el as HTMLInputElement).type}:${(el as HTMLInputElement).name || (el as HTMLElement).id}`)
+    .join(' ')).catch(() => '?');
+  return `at ${u.host}${u.pathname}; fields ${fields || 'none'}`;
+}
+
 export async function submitPassword(page: Page): Promise<void> {
   const send = page.locator('#send:visible');
   if (await send.count()) {
@@ -131,7 +142,8 @@ export class AscendSession {
     try {
       [outcome, detail] = await this.#steps();
     } catch (e) {
-      [outcome, detail] = ['stuck', firstLine(e)];
+      // APPROVAL 68229: where it stuck and the page's fields (never their values), so the next failure shows its cause
+      [outcome, detail] = ['stuck', `${firstLine(e)}; ${this.page ? await pagePlace(this.page) : 'no page'}`];
     }
     if (outcome === 'ok') {
       this.csrf = await this.#readCsrf().catch(() => '');
@@ -198,7 +210,7 @@ export class AscendSession {
       }
     }
     u = this.#where();
-    return ['stuck', `no app page within 60 s; at ${u.host}${u.pathname}; fields ${await this.#fields()}`];
+    return ['stuck', `no app page within 60 s; ${await pagePlace(page)}`];
   }
 
   async #codePrompt(): Promise<boolean> {
@@ -219,14 +231,6 @@ export class AscendSession {
       if (t) return t.replace(/\s+/g, ' ').slice(0, 160);
     }
     return '';
-  }
-
-  // Field kinds and names on the page, never their values (to see where a sign-in got stuck).
-  async #fields(): Promise<string> {
-    return this.page!.evaluate(() => Array.from(document.querySelectorAll('input, button'))
-      .filter((el) => (el as HTMLElement).getBoundingClientRect().width > 0)
-      .map((el) => `${(el as HTMLInputElement).type}:${(el as HTMLInputElement).name || (el as HTMLElement).id}`)
-      .join(' ')).catch(() => '?');
   }
 
   async #readCsrf(): Promise<string> {

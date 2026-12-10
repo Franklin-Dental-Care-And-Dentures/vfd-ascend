@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { chromium, type Browser, type Page } from 'playwright';
-import { submitPassword } from '../src/session.ts';
+import { pagePlace, submitPassword } from '../src/session.ts';
 
 let browser: Browser;
 let page: Page;
@@ -37,4 +37,17 @@ test('a hidden #send is not clicked; Enter is used instead', async () => {
     '<button type="submit">Continue</button>');
   await submitPassword(page);
   assert.equal(await sends(), 1);
+});
+
+// APPROVAL 68229: a stuck sign-in records the page's place and field names, never what is typed in them.
+test('pagePlace names the fields and never their values', async () => {
+  await form('<input id="username" name="username" value="vida-user"><input id="password" name="password" ' +
+    'type="password" value="secret-pass"><button type="submit" name="action">Continue</button>' +
+    '<input type="hidden" name="state" value="s3cr3t-state">');
+  const p = await pagePlace(page);
+  assert.match(p, /^at /);
+  assert.match(p, /text:username/);
+  assert.match(p, /password:password/);
+  assert.match(p, /submit:action/);
+  assert.doesNotMatch(p, /vida-user|secret-pass|s3cr3t-state/);
 });
