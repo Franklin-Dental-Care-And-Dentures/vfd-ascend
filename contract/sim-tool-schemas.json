@@ -136,6 +136,15 @@
       "in_pain": {
        "type": "boolean",
        "default": false
+      },
+      "other": {
+       "type": "string",
+       "maxLength": 90,
+       "description": "The appointment's Other box (its title), e.g. 'UL Fills/SRP'"
+      },
+      "note": {
+       "type": "string",
+       "description": "The appointment's Note: the NV text, then 'Scheduled by- Vida'"
       }
      },
      "required": [

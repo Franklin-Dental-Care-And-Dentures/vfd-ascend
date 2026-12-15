@@ -22,6 +22,10 @@
 // POST /appointmentREST/appointmentWithPatientLite with { isAppointmentEmpty, appointment, patient, primaryContact }
 // (the shape Ascend's appointment editor saves; appointment = the Appointment model's own toJSON), then GET
 // /appointmentREST?patientId to read the visit back. Nothing here prints or keeps patient data.
+//
+// A visit booked from the clinical note's NV line (decisions 2731, 2734) carries its title and note: book's optional
+// other (the appointment's Other box, Ascend's reasonOther, at most 90 characters) and note (its Note), saved as the
+// appointment's fields other and note (TEST 72486) and checked on read-back like the rest.
 import { CREATED, ageOn, type Caller } from './patients.ts';
 import { coverage, insuranceAllows } from './insurance.ts';
 import { COUNT_FROM, STRIKES_REFUSE, dobOf, strikeDates, strikesInForce } from './lookup.ts';
@@ -196,11 +200,16 @@ export async function minorRule(s: Caller, p: any, nowMs: number): Promise<'any'
 // Save one visit at a slot exactly as Ascend's own Appointment model sends a new one (its toJSON, read in the
 // signed-in page at 16:20 ET 2026-11-19: a fuller body with the read-only flags got HTTP 500 and saved nothing), then
 // read it back. The rules are book's; this is only the write.
-export async function place(s: Caller, p: any, slot: Slot, minutes: number): Promise<Record<string, unknown>> {
+export type Extra = { other?: string; note?: string };
+export const OTHER_MAX = 90;
+
+export async function place(s: Caller, p: any, slot: Slot, minutes: number, extra: Extra = {}): Promise<Record<string, unknown>> {
   const pid = String(p.id);
   const loc = ((await s.call('GET', '/bootstrap/location')).json as any[]) ?? [];
   if (loc.length !== 1) return { ok: false, error: `expected one Ascend location, found ${loc.length}` };
-  const appointment = newAppointment(slot, loc[0].id, p.id, minutes);
+  const appointment: Record<string, unknown> = newAppointment(slot, loc[0].id, p.id, minutes);
+  if (extra.other) appointment.other = extra.other;
+  if (extra.note) appointment.note = extra.note;
   const body = { isAppointmentEmpty: false, appointment, patient: { id: p.id },
     primaryContact: { id: p.relationships?.primaryContact?.id ?? p.id } };
   // A canceled or missed visit stays in the list at its old start, so the new one is the row that was not there before.
@@ -211,7 +220,9 @@ export async function place(s: Caller, p: any, slot: Slot, minutes: number): Pro
   const got = list.find((x) => !had.has(String(x.id)) && x.startDateTime === slot.start && x.operatory?.id === slot.operatory.id);
   if (!got) return { ok: false, error: 'saved, but the visit was not found on read-back' };
   const bad = [['provider', got.provider?.id, slot.provider.id], ['duration', got.duration, minutes],
-    ['status', got.status, 'UNCONFIRMED']].filter(([, x, y]) => x !== y).map(([n]) => n);
+    ['status', got.status, 'UNCONFIRMED'],
+    ...(extra.other ? [['other', got.other, extra.other]] : []), ...(extra.note ? [['note', got.note, extra.note]] : [])]
+    .filter(([, x, y]) => x !== y).map(([n]) => n);
   if (bad.length) return { ok: false, error: `saved, but the read-back differs in: ${bad.join(', ')}`, appointment_id: String(got.id) };
   return { ok: true, appointment_id: String(got.id) };
 }
@@ -222,6 +233,11 @@ export async function book(s: Caller, a: Record<string, any>, nowMs = Date.now()
   if (!p?.id) return { ok: false, error: `no patient ${pid}` };
   const kind = a.visit_kind;
   if (!VISIT_KINDS.includes(kind)) return kindError();
+  for (const k of ['other', 'note']) {
+    if (a[k] !== undefined && a[k] !== null && typeof a[k] !== 'string') return { ok: false, error: `${k} must be text` };
+  }
+  const extra: Extra = { other: String(a.other ?? '').trim() || undefined, note: String(a.note ?? '').trim() || undefined };
+  if (extra.other && extra.other.length > OTHER_MAX) return { ok: false, error: `other is at most ${OTHER_MAX} characters` };
   if (MESSAGE_ONLY.includes(kind)) return messageOnly(kind);
   if (!insuranceAllows(await coverage(s, pid, nowMs), kind)) {
     return refuse('the record shows something other than one of the five plans alone: the self-pay visit only (decisions 1864, 1865)');
@@ -236,6 +252,6 @@ export async function book(s: Caller, a: Record<string, any>, nowMs = Date.now()
   const { col, found } = await openings(s, kind, Boolean(a.in_pain), nowMs, minor === 'only' ? MINOR_DOCTOR : undefined);
   const match = found.find((x) => x.opening.start === a.start);
   if (!match) return refuse('not an opening the window and hours rules allow for this visit');
-  const r = await place(s, p, match.slot, col.minutes);
+  const r = await place(s, p, match.slot, col.minutes, extra);
   return r.ok ? { ok: true, appointment_id: r.appointment_id, start: a.start, visit_kind: kind } : r;
 }

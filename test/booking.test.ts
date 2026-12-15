@@ -271,3 +271,28 @@ test('under 16 and seen before, with no bookable Dr. Rai: nothing offered and no
   await assert.rejects(book(f.s, { patient_id: '900', start: '2026-12-05T09:00', visit_kind: 'filling' }, NOW), /no bookable doctor matching/);
   assert.ok(!posted(f));
 });
+
+// Decisions 2731, 2734: a visit booked from the NV line carries its title in Other and the NV text in Note.
+test('book: other and note go on the new visit and are checked on read-back', async () => {
+  const f = fakeAscend();
+  const note = 'NV:\nUl fills and clean.\nScheduled by- Vida';
+  const r = await book(f.s, { patient_id: '900', start: '2026-12-01T08:30', visit_kind: 'filling', other: 'UL Fills/SRP', note }, NOW);
+  assert.deepEqual(r, { ok: true, appointment_id: '4242', start: '2026-12-01T08:30', visit_kind: 'filling' });
+  assert.deepEqual([f.saved().appointment.other, f.saved().appointment.note], ['UL Fills/SRP', note]);
+
+  const plainBook = fakeAscend();
+  assert.equal(((await book(plainBook.s, { patient_id: '900', start: '2026-12-01T08:30', visit_kind: 'filling' }, NOW)) as any).ok, true);
+  assert.equal('other' in plainBook.saved().appointment || 'note' in plainBook.saved().appointment, false);
+
+  const lost = fakeAscend({ mangle: (a) => { a.note = 'NV:'; } });
+  const bad: any = await book(lost.s, { patient_id: '900', start: '2026-12-01T08:30', visit_kind: 'filling', other: 'UL Fills/SRP', note }, NOW);
+  assert.equal(bad.ok, false);
+  assert.match(bad.error, /read-back differs in: note/);
+
+  const long = fakeAscend();
+  assert.deepEqual(await book(long.s, { patient_id: '900', start: '2026-12-01T08:30', visit_kind: 'filling', other: 'x'.repeat(91) }, NOW),
+    { ok: false, error: 'other is at most 90 characters' });
+  assert.equal(posted(long), false);
+  assert.deepEqual(await book(long.s, { patient_id: '900', start: '2026-12-01T08:30', visit_kind: 'filling', note: 5 }, NOW),
+    { ok: false, error: 'note must be text' });
+});

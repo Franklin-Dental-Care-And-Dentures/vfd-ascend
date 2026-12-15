@@ -8,11 +8,13 @@
 //   strikes in force block booking (1716). Ascend: GET /appointmentREST?patientId and /missedAppointment?patientIds.
 // - the card's insurance and other_coverage: from the record (insurance.ts); treatment_plan and due: from the record,
 //   named by the office's own recall lists (plan.ts, decision 2197); seen_before: a past visit marked Complete (the
-//   under-16 rule, decisions 2251, 2252). Nothing here prints or keeps patient data.
+//   under-16 rule, decisions 2251, 2252); next_visit: the NV part of the newest finished clinical note (nv.ts,
+//   decisions 2729-2732), null when there is none. Nothing here prints or keeps patient data.
 import { digits, dobFromEpoch, type Caller } from './patients.ts';
 import { local, seenBefore } from './booking.ts';
 import { coverage } from './insurance.ts';
 import { planAndDue } from './plan.ts';
+import { nextVisit } from './nv.ts';
 
 export const STRIKES_REFUSE = 3;
 export const COUNT_FROM = process.env.VFD_STRIKES_COUNT_FROM ?? '';
@@ -80,13 +82,14 @@ async function card(s: Caller, r: any, nowMs: number) {
   const cols = new Map<number, string>(((((await s.call('GET', '/bootstrap/operatory')).json) as any[]) ?? []).map((o) => [o.id, String(o.name ?? '')]));
   const cov = await coverage(s, pid, nowMs);
   const pd = await planAndDue(s, pid, nowMs);
+  const nv = await nextVisit(s, pid);
   return {
     patient_id: pid, first_name: r.firstName, last_name: r.lastName, date_of_birth: dobOf(r.dateOfBirth),
     phone: r.phone ? digits(r.phone) : null, insurance: cov.insurance, other_coverage: cov.other_coverage,
     upcoming: visits.map((v) => { const t = local(v.startDateTime); const col = cols.get(v.operatory?.id) ?? '';
       return { id: String(v.id), start: `${t.date}T${t.time}`, visit_kind: KIND_BY_COLUMN[col] ?? null, column: col,
         status: UPCOMING[v.status], lab: Boolean(v.labCase) }; }),
-    seen_before: seenBefore(all, nowMs), treatment_plan: pd.treatment_plan, due: pd.due,
+    seen_before: seenBefore(all, nowMs), treatment_plan: pd.treatment_plan, due: pd.due, next_visit: nv,
   };
 }
 

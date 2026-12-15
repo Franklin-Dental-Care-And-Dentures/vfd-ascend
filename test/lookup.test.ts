@@ -53,6 +53,11 @@ function fake(opts: { visits?: any[]; missed?: any[] } = {}) {
       if (/^\/patient\/90[01]\/recare\/$/.test(path)) return { status: 200, json: path.includes('900')
         ? [{ type: 'PROPHY', dueDate: day('2026-11-01', 23), appointmentId: null, scheduled: null }] : [] };
       if (path === '/bootstrap/insuranceCarrier') return { status: 200, json: [{ name: 'DentaQuest', carrierInsurancePlans: [{ id: 302, planName: 'Humana Healthy Horizon' }] }] };
+      if (/^\/patient\/90[01]\/progress\/note\/$/.test(path)) return { status: 200, json: path.includes('900') ? [
+        { id: 1, type: 'ClinicalNote', created: 300, isDraft: true, text: '' },
+        { id: 2, type: 'ClinicalNote', created: 200, isDraft: false, text: 'Exam done.\n\nNV:\nUl fills and clean. \n\nAdditional Notes:\n \n\nAssistant Initials: AF' },
+        { id: 3, type: 'Procedure', created: 400, text: 'NV: not a note' },
+        { id: 4, type: 'ClinicalNote', created: 100, isDraft: false, text: 'NV:\nFull upper and lower extractions' }] : [] };
       throw new Error(`unexpected ${method} ${path}`);
     },
   };
@@ -78,6 +83,8 @@ test('find_patient: two of name, birth date, phone; a card with upcoming visits 
   assert.deepEqual([c.treatment_plan, c.due], [['extraction', 'filling'], 'cleaning']);
   assert.equal('not_read' in c, false);
   assert.equal(c.seen_before, true);   // the 2026-10-01 visit marked Complete (decisions 2251, 2252)
+  // the newest finished clinical note's NV part (decisions 2730, 2732): not the draft, not a procedure row, not an older note
+  assert.equal(c.next_visit, 'NV:\nUl fills and clean.');
   const byDob: any = await findPatient(f.s, { first_name: 'Test', last_name: 'Testerson', date_of_birth: '1980-01-01' }, NOW);
   assert.deepEqual(byDob.matches.map((m: any) => m.patient_id), ['900']);
 });
