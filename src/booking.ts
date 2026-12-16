@@ -92,21 +92,40 @@ export const MINOR_DOCTOR = /^rai$/i;
 export const UNDER_16_NOT_SEEN = 'under 16 and never seen here: not booked (decisions 1725, 2251)';
 
 export type Kind = { column: RegExp; minutes: number; doctor?: RegExp };
+// Pre-auth visits Vida books once the pre-auth tracker shows them approved (decisions 2742, 2744, 2745): crown prep in
+// CROWN PREP, crown seat in CROWN SEATS (a column with only a short name), denture / partial impression and bite block
+// in DENTURES, SRP in SRP/FILLS; either doctor. Try-in and delivery wait on the lab case and stay a message (2743).
 export const KINDS: Record<string, Kind> = {
   new_patient: { column: /^new patients?$/i, minutes: 30, doctor: NEW_PATIENT_DOCTOR },
   limited: { column: /^extra$/i, minutes: 30 },
   filling: { column: /^srp\/fills$/i, minutes: 30 },
   extraction: { column: /^srp\/fills$/i, minutes: 60 },
+  crown: { column: /^crown preps?$/i, minutes: 60 },
+  seat: { column: /^crown seats?$/i, minutes: 60 },
+  srp: { column: /^srp\/ ?fills$/i, minutes: 30 },
+  impression: { column: /^dentures?$/i, minutes: 30 },
+  bite_block: { column: /^dentures?$/i, minutes: 60 },
 };
-export const MESSAGE_ONLY = ['cleaning', 'srp', 'crown', 'partial', 'denture', 'seat', 'delivery'];
+
+// A visit's length: crown prep 60 minutes for one tooth, 90 for two, 120 for three or more (decisions 2744, 2745);
+// crown seat 60 for one and 30 more for each other tooth (2744); every other kind its own length.
+export const TEETH_MAX = 16;
+export function minutesFor(kind: string, teeth = 1): number {
+  const n = Math.max(1, Math.min(TEETH_MAX, Math.floor(teeth) || 1));
+  if (kind === 'crown') return n === 1 ? 60 : n === 2 ? 90 : 120;
+  if (kind === 'seat') return 60 + 30 * (n - 1);
+  return KINDS[kind].minutes;
+}
+export const MESSAGE_ONLY = ['cleaning', 'partial', 'denture', 'delivery'];
 export const VISIT_KINDS = [...Object.keys(KINDS), ...MESSAGE_ONLY];
 
 type Column = { operatory: number; providers: number[]; preferred?: number; minutes: number };
 
-async function columnAndDoctors(s: Caller, kind: string, only?: RegExp): Promise<Column> {
+async function columnAndDoctors(s: Caller, kind: string, only?: RegExp, teeth = 1): Promise<Column> {
   const k = KINDS[kind];
   const ops: any[] = (await s.call('GET', '/bootstrap/operatory')).json as any[] ?? [];
-  const col = ops.filter((o) => k.column.test(String(o.name ?? '').trim()));
+  // a column is named by its name, or by its short name when it has no name (CROWN SEATS, CHECK 72939)
+  const col = ops.filter((o) => k.column.test(String(o.name ?? o.shortName ?? '').trim()));
   if (col.length !== 1) throw new Error(`expected one ${k.column.source} column, found ${col.length}`);
   const provs: any[] = (await s.call('GET', '/bootstrap/provider')).json as any[] ?? [];
   const named = (re: RegExp) => (p: any) => re.test(String(p.lastName ?? '').trim());
@@ -114,7 +133,7 @@ async function columnAndDoctors(s: Caller, kind: string, only?: RegExp): Promise
   const providers = (only ? eligible.filter(named(only)) : eligible).map((p) => p.id);
   if (!providers.length) throw new Error(only ? `no bookable doctor matching ${only.source} in Ascend` : 'no bookable doctor in Ascend');
   const pick = !only && k.doctor ? eligible.find(named(k.doctor)) : undefined;
-  return { operatory: col[0].id, providers, preferred: pick ? pick.id : undefined, minutes: k.minutes };
+  return { operatory: col[0].id, providers, preferred: pick ? pick.id : undefined, minutes: minutesFor(kind, teeth) };
 }
 
 async function slotsBetween(s: Caller, col: Column, from: string, to: string): Promise<Slot[]> {
@@ -129,8 +148,8 @@ async function slotsBetween(s: Caller, col: Column, from: string, to: string): P
 
 // The openings for a visit kind; a New Patient exam's on Dr. Taj's first, any open doctor's only when she has none.
 // only: one doctor's openings and no other's (a patient under 16, Dr. Rai).
-export async function openings(s: Caller, kind: string, inPain: boolean, nowMs: number, only?: RegExp) {
-  const col = await columnAndDoctors(s, kind, only);
+export async function openings(s: Caller, kind: string, inPain: boolean, nowMs: number, only?: RegExp, teeth = 1) {
+  const col = await columnAndDoctors(s, kind, only, teeth);
   if (col.preferred !== undefined) {
     const hers = await search(s, { ...col, providers: [col.preferred] }, kind, inPain, nowMs);
     if (hers.length) return { col, found: hers };
@@ -161,12 +180,17 @@ export function newAppointment(slot: Slot, location: number, patient: number, mi
 }
 
 const kindError = () => ({ ok: false, error: `visit_kind must be one of ${VISIT_KINDS.join(', ')}` });
+// teeth: how many teeth a crown prep or seat is for (1 when not given); anything else is an error.
+const teethOf = (a: Record<string, any>): number | null =>
+  a.teeth === undefined || a.teeth === null ? 1 : Number.isInteger(a.teeth) && a.teeth >= 1 && a.teeth <= TEETH_MAX ? a.teeth : null;
 const refuse = (reason: string) => ({ ok: false, refused: true, reason });
 const messageOnly = (kind: string) => refuse(`${kind} is a message in this release, not a booking (decision 1812)`);
 
 export async function findOpenTimes(s: Caller, a: Record<string, any>, nowMs = Date.now()): Promise<Record<string, unknown>> {
   if (!VISIT_KINDS.includes(a.visit_kind)) return kindError();
   if (MESSAGE_ONLY.includes(a.visit_kind)) return messageOnly(a.visit_kind);
+  const teeth = teethOf(a);
+  if (teeth === null) return { ok: false, error: `teeth must be a whole number from 1 to ${TEETH_MAX}` };
   // A registered patient under 16 seen before: Dr. Rai's openings only. One never seen is refused at book, not here,
   // so moving a visit staff already booked goes on as before.
   let only: RegExp | undefined;
@@ -175,7 +199,7 @@ export async function findOpenTimes(s: Caller, a: Record<string, any>, nowMs = D
     const p = (await s.call('GET', `/patient/${pid}`)).json as any;
     if (p?.id && (await minorRule(s, p, nowMs)) === 'only') only = MINOR_DOCTOR;
   }
-  let opens = (await openings(s, a.visit_kind, Boolean(a.in_pain), nowMs, only)).found.map((x) => x.opening);
+  let opens = (await openings(s, a.visit_kind, Boolean(a.in_pain), nowMs, only, teeth)).found.map((x) => x.opening);
   if (a.day) opens = opens.filter((o) => o.date === a.day);
   if (a.time_of_day === 'morning') opens = opens.filter((o) => o.time < NOON);
   else if (a.time_of_day === 'afternoon') opens = opens.filter((o) => o.time >= NOON);
@@ -239,6 +263,8 @@ export async function book(s: Caller, a: Record<string, any>, nowMs = Date.now()
   const extra: Extra = { other: String(a.other ?? '').trim() || undefined, note: String(a.note ?? '').trim() || undefined };
   if (extra.other && extra.other.length > OTHER_MAX) return { ok: false, error: `other is at most ${OTHER_MAX} characters` };
   if (MESSAGE_ONLY.includes(kind)) return messageOnly(kind);
+  const teeth = teethOf(a);
+  if (teeth === null) return { ok: false, error: `teeth must be a whole number from 1 to ${TEETH_MAX}` };
   if (!insuranceAllows(await coverage(s, pid, nowMs), kind)) {
     return refuse('the record shows something other than one of the five plans alone: the self-pay visit only (decisions 1864, 1865)');
   }
@@ -249,7 +275,7 @@ export async function book(s: Caller, a: Record<string, any>, nowMs = Date.now()
   const minor = await minorRule(s, p, nowMs);
   if (minor === 'not_seen') return refuse(UNDER_16_NOT_SEEN);
 
-  const { col, found } = await openings(s, kind, Boolean(a.in_pain), nowMs, minor === 'only' ? MINOR_DOCTOR : undefined);
+  const { col, found } = await openings(s, kind, Boolean(a.in_pain), nowMs, minor === 'only' ? MINOR_DOCTOR : undefined, teeth);
   const match = found.find((x) => x.opening.start === a.start);
   if (!match) return refuse('not an opening the window and hours rules allow for this visit');
   const r = await place(s, p, match.slot, col.minutes, extra);

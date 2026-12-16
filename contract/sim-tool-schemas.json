@@ -63,12 +63,14 @@
         "limited",
         "filling",
         "extraction",
-        "cleaning",
-        "srp",
         "crown",
+        "seat",
+        "srp",
+        "impression",
+        "bite_block",
+        "cleaning",
         "partial",
         "denture",
-        "seat",
         "delivery"
        ]
       },
@@ -93,6 +95,12 @@
         "morning",
         "afternoon"
        ]
+      },
+      "teeth": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 16,
+       "description": "How many teeth a crown prep or seat is for (sets its length); 1 when not given"
       }
      },
      "required": [
@@ -124,12 +132,14 @@
         "limited",
         "filling",
         "extraction",
-        "cleaning",
-        "srp",
         "crown",
+        "seat",
+        "srp",
+        "impression",
+        "bite_block",
+        "cleaning",
         "partial",
         "denture",
-        "seat",
         "delivery"
        ]
       },
@@ -145,6 +155,12 @@
       "note": {
        "type": "string",
        "description": "The appointment's Note: the NV text, then 'Scheduled by- Vida'"
+      },
+      "teeth": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 16,
+       "description": "How many teeth a crown prep or seat is for (sets its length); 1 when not given"
       }
      },
      "required": [

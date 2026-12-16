@@ -41,8 +41,10 @@ test('a registered patient in pain: a Limited visit in days 0-6, the earliest fi
   assert.deepEqual(offerable(slots, NOW, 'filling', true).map((x) => x.opening.start), ['2026-11-26T09:00', '2026-12-01T08:30']);
 });
 
-const COLUMNS = [{ id: 47, name: 'EXTRA' }, { id: 49, name: 'SRP/FILLS' }, { id: 50, name: 'NEW PATIENTS' }, { id: 51, name: 'CROWN PREP' }];
-const COL_NAME: Record<number, string> = { 47: 'EXTRA', 49: 'SRP/FILLS', 50: 'NEW PATIENTS' };
+const COLUMNS = [{ id: 47, name: 'EXTRA', shortName: 'GENERAL' }, { id: 49, name: 'SRP/FILLS' }, { id: 50, name: 'NEW PATIENTS' },
+  { id: 51, name: 'CROWN PREP', shortName: 'CROWN PREPS' }, { id: 52, shortName: 'CROWN SEATS' }, { id: 53, name: 'DENTURES' },
+  { id: 54, shortName: 'UNCONFIRMED APPOINTMENTS' }];
+const COL_NAME: Record<number, string> = { 47: 'EXTRA', 49: 'SRP/FILLS', 50: 'NEW PATIENTS', 51: 'CROWN PREP', 52: 'CROWN SEATS', 53: 'DENTURES' };
 const CARRIERS = [
   { name: 'CareSource OH Medicaid (Delta) [DOS Beginning 1/1/2026]', carrierInsurancePlans: [{ id: 301, planName: 'OHIO CareSource Medicaid adult' }] },
   { name: 'DentaQuest', carrierInsurancePlans: [{ id: 302, planName: 'Humana Healthy Horizon' }, { id: 303, planName: 'OHIO Amerihealth Medicaid Adult' }] },
@@ -113,8 +115,20 @@ test('find_open_times: each kind in its column and length, either doctor; a mess
   assert.deepEqual(f.asked.at(-1), { operatory: 'SRP/FILLS', duration: '30', providers: '1,2', from: '2026-11-26' });
   await findOpenTimes(f.s, { visit_kind: 'extraction', in_pain: true }, NOW);
   assert.deepEqual(f.asked.at(-1), { operatory: 'SRP/FILLS', duration: '60', providers: '1,2', from: '2026-11-26' });
-  assert.deepEqual(await findOpenTimes(f.s, { visit_kind: 'crown' }, NOW),
-    { ok: false, refused: true, reason: 'crown is a message in this release, not a booking (decision 1812)' });
+  // decisions 2742, 2744, 2745: approved pre-auth visits in their own columns and lengths
+  for (const [args, col, mins] of [[{ visit_kind: 'crown' }, 'CROWN PREP', '60'], [{ visit_kind: 'crown', teeth: 2 }, 'CROWN PREP', '90'],
+      [{ visit_kind: 'crown', teeth: 3 }, 'CROWN PREP', '120'], [{ visit_kind: 'crown', teeth: 5 }, 'CROWN PREP', '120'],
+      [{ visit_kind: 'seat' }, 'CROWN SEATS', '60'], [{ visit_kind: 'seat', teeth: 3 }, 'CROWN SEATS', '120'],
+      [{ visit_kind: 'srp' }, 'SRP/FILLS', '30'], [{ visit_kind: 'impression' }, 'DENTURES', '30'],
+      [{ visit_kind: 'bite_block' }, 'DENTURES', '60']] as [any, string, string][]) {
+    assert.equal(((await findOpenTimes(f.s, args, NOW)) as any).ok, true);
+    assert.deepEqual([f.asked.at(-1)!.operatory, f.asked.at(-1)!.duration], [col, mins], JSON.stringify(args));
+  }
+  assert.deepEqual(await findOpenTimes(f.s, { visit_kind: 'crown', teeth: 0 }, NOW), { ok: false, error: 'teeth must be a whole number from 1 to 16' });
+  for (const k of ['denture', 'partial', 'delivery', 'cleaning']) {
+    assert.deepEqual(await findOpenTimes(f.s, { visit_kind: k }, NOW),
+      { ok: false, refused: true, reason: `${k} is a message in this release, not a booking (decision 1812)` });
+  }
   assert.equal(((await findOpenTimes(f.s, { visit_kind: 'whitening' }, NOW)) as any).ok, false);
 });
 
