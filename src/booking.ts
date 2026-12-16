@@ -82,27 +82,32 @@ export function offerable(slots: Slot[], nowMs: number, kind: string, inPain = f
   return out.map((x) => x[2]);
 }
 
-// Dr. Rai (decision 2188): new patients go to Dr. Taj; the doctor is found by last name among the bookable ones.
+// Which doctor (decisions 2746, 2747, replacing 2188's fallback): Dr. Taj does new patient exams (only hers - a full
+// schedule means her next opening), fillings and SRP; Dr. Rai does extractions, crown preps and seats, and every
+// patient under 18; limited exams and denture steps either doctor. A doctor is found by last name among the bookable ones.
 export const NEW_PATIENT_DOCTOR = /^taj$/i;
+export const DR_TAJ = /^taj$/i;
+export const DR_RAI = /^rai$/i;
 
 // Under 16 (decisions 1725, 2251, 2252): seen before -> Dr. Rai's openings only, never another doctor's; never seen ->
 // no booking. The doctor is found by last name among the bookable ones, as Dr. Taj is.
 export const MINOR_AGE = 16;
 export const MINOR_DOCTOR = /^rai$/i;
+export const RAI_UNDER = 18; // decision 2746: Dr. Rai sees every patient under 18 (16 and 17 included)
 export const UNDER_16_NOT_SEEN = 'under 16 and never seen here: not booked (decisions 1725, 2251)';
 
 export type Kind = { column: RegExp; minutes: number; doctor?: RegExp };
 // Pre-auth visits Vida books once the pre-auth tracker shows them approved (decisions 2742, 2744, 2745): crown prep in
 // CROWN PREP, crown seat in CROWN SEATS (a column with only a short name), denture / partial impression and bite block
-// in DENTURES, SRP in SRP/FILLS; either doctor. Try-in and delivery wait on the lab case and stay a message (2743).
+// in DENTURES, SRP in SRP/FILLS. Try-in and delivery wait on the lab case and stay a message (2743).
 export const KINDS: Record<string, Kind> = {
   new_patient: { column: /^new patients?$/i, minutes: 30, doctor: NEW_PATIENT_DOCTOR },
   limited: { column: /^extra$/i, minutes: 30 },
-  filling: { column: /^srp\/fills$/i, minutes: 30 },
-  extraction: { column: /^srp\/fills$/i, minutes: 60 },
-  crown: { column: /^crown preps?$/i, minutes: 60 },
-  seat: { column: /^crown seats?$/i, minutes: 60 },
-  srp: { column: /^srp\/ ?fills$/i, minutes: 30 },
+  filling: { column: /^srp\/fills$/i, minutes: 30, doctor: DR_TAJ },
+  extraction: { column: /^srp\/fills$/i, minutes: 60, doctor: DR_RAI },
+  crown: { column: /^crown preps?$/i, minutes: 60, doctor: DR_RAI },
+  seat: { column: /^crown seats?$/i, minutes: 60, doctor: DR_RAI },
+  srp: { column: /^srp\/ ?fills$/i, minutes: 30, doctor: DR_TAJ },
   impression: { column: /^dentures?$/i, minutes: 30 },
   bite_block: { column: /^dentures?$/i, minutes: 60 },
 };
@@ -119,7 +124,7 @@ export function minutesFor(kind: string, teeth = 1): number {
 export const MESSAGE_ONLY = ['cleaning', 'partial', 'denture', 'delivery'];
 export const VISIT_KINDS = [...Object.keys(KINDS), ...MESSAGE_ONLY];
 
-type Column = { operatory: number; providers: number[]; preferred?: number; minutes: number };
+type Column = { operatory: number; providers: number[]; minutes: number };
 
 async function columnAndDoctors(s: Caller, kind: string, only?: RegExp, teeth = 1): Promise<Column> {
   const k = KINDS[kind];
@@ -130,10 +135,11 @@ async function columnAndDoctors(s: Caller, kind: string, only?: RegExp, teeth = 
   const provs: any[] = (await s.call('GET', '/bootstrap/provider')).json as any[] ?? [];
   const named = (re: RegExp) => (p: any) => re.test(String(p.lastName ?? '').trim());
   const eligible = provs.filter((p) => p.isSchedulingEligible);
-  const providers = (only ? eligible.filter(named(only)) : eligible).map((p) => p.id);
-  if (!providers.length) throw new Error(only ? `no bookable doctor matching ${only.source} in Ascend` : 'no bookable doctor in Ascend');
-  const pick = !only && k.doctor ? eligible.find(named(k.doctor)) : undefined;
-  return { operatory: col[0].id, providers, preferred: pick ? pick.id : undefined, minutes: minutesFor(kind, teeth) };
+  // a patient under 18: Dr. Rai for every visit but a new patient exam, which is always Dr. Taj's (2746, 2747)
+  const doc = only && kind !== 'new_patient' ? only : k.doctor;
+  const providers = (doc ? eligible.filter(named(doc)) : eligible).map((p) => p.id);
+  if (!providers.length) throw new Error(doc ? `no bookable doctor matching ${doc.source} in Ascend` : 'no bookable doctor in Ascend');
+  return { operatory: col[0].id, providers, minutes: minutesFor(kind, teeth) };
 }
 
 async function slotsBetween(s: Caller, col: Column, from: string, to: string): Promise<Slot[]> {
@@ -146,14 +152,10 @@ async function slotsBetween(s: Caller, col: Column, from: string, to: string): P
     .filter((x) => x?.operatory?.id === col.operatory && col.providers.includes(x?.provider?.id));
 }
 
-// The openings for a visit kind; a New Patient exam's on Dr. Taj's first, any open doctor's only when she has none.
-// only: one doctor's openings and no other's (a patient under 16, Dr. Rai).
+// The openings for a visit kind, on its doctor's schedule (decisions 2746, 2747).
+// only: one doctor's openings and no other's (a patient under 18, Dr. Rai).
 export async function openings(s: Caller, kind: string, inPain: boolean, nowMs: number, only?: RegExp, teeth = 1) {
   const col = await columnAndDoctors(s, kind, only, teeth);
-  if (col.preferred !== undefined) {
-    const hers = await search(s, { ...col, providers: [col.preferred] }, kind, inPain, nowMs);
-    if (hers.length) return { col, found: hers };
-  }
   return { col, found: await search(s, col, kind, inPain, nowMs) };
 }
 
@@ -213,11 +215,14 @@ export function seenBefore(visits: any[], nowMs: number): boolean {
   return visits.some((v) => v?.status === 'COMPLETE' && typeof v?.startDateTime === 'number' && v.startDateTime < nowMs);
 }
 
-// The under-16 rule for a registered patient: 'any' doctor (16 or older, or no date of birth on the record), Dr. Rai
-// 'only' (under 16 and seen before), or 'not_seen' (under 16 and never seen: no booking).
+// The age rules for a registered patient: 'any' doctor the visit allows (18 or older, or no date of birth on the
+// record), Dr. Rai 'only' (16 or 17, decision 2746; under 16 and seen before, 2251), or 'not_seen' (under 16 and never
+// seen: no booking).
 export async function minorRule(s: Caller, p: any, nowMs: number): Promise<'any' | 'only' | 'not_seen'> {
   const dob = dobOf(p?.dateOfBirth);
-  if (!dob || ageOn(dob.split('-').map(Number) as [number, number, number], local(nowMs).date) >= MINOR_AGE) return 'any';
+  const age = dob ? ageOn(dob.split('-').map(Number) as [number, number, number], local(nowMs).date) : RAI_UNDER;
+  if (age >= RAI_UNDER) return 'any';
+  if (age >= MINOR_AGE) return 'only';
   return seenBefore(rowsOf((await s.call('GET', `/appointmentREST?patientId=${p.id}`)).json), nowMs) ? 'only' : 'not_seen';
 }
 

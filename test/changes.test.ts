@@ -44,8 +44,9 @@ function fake(opts: { strikes?: number; dob?: number; seen?: boolean; rai?: bool
         const op = Number(q.get('operatories')), from = Number(q.get('startDate')), to = Number(q.get('endDate'));
         const d = Number(q.get('duration'));
         const provs = (q.get('providers') ?? '').split(',').map(Number);
+        // each time open for the first doctor asked about (decisions 2746, 2747 give each kind its own doctor)
         const all = [at('2026-11-23', '10:00'), at('2026-12-04', '10:00'), at('2026-12-08', '14:00')]
-          .map((t) => ({ start: t, end: t + d * 60000, operatory: { id: op }, provider: { id: 2 } }));
+          .map((t) => ({ start: t, end: t + d * 60000, operatory: { id: op }, provider: { id: opts.rai ? 2 : provs[0] } }));
         if (opts.rai) all.push({ start: at('2026-12-04', '10:00'), end: at('2026-12-04', '10:00') + d * 60000, operatory: { id: op }, provider: { id: 1 } });
         return { status: 200, json: { slots: all.filter((x) => x.start >= from && x.start <= to && provs.includes(x.provider.id)) } };
       }

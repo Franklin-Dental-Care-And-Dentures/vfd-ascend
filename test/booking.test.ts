@@ -55,7 +55,7 @@ const plan = (cip: number, order = 1, endDate?: number) =>
 const CARESOURCE = [plan(301)];
 
 type Opts = { history?: unknown[]; missed?: unknown[]; mangle?: (a: any) => void; tajSlots?: boolean; plans?: unknown[];
-  dob?: number; providers?: unknown[] };
+  dob?: number; providers?: unknown[]; pinned?: boolean };
 function fakeAscend(opts: Opts = {}) {
   const calls: string[] = [];
   const asked: { operatory: string; duration: string; providers: string; from: string }[] = [];
@@ -78,7 +78,12 @@ function fakeAscend(opts: Opts = {}) {
         asked.push({ operatory: COL_NAME[op], duration: q.get('duration')!, providers: q.get('providers')!, from: local(from).date });
         const all = [slot('2026-11-20', '09:00', 1, op), slot('2026-11-23', '14:00', 2, op), slot('2026-12-01', '08:30', 1, op),
           slot('2026-12-03', '10:00', 1, op), ...(opts.tajSlots === false ? [] : [slot('2026-12-05', '09:00', 2, op)])];
-        return { status: 200, json: { slots: all.filter((x) => x.start >= from && x.start <= to && provs.includes(x.provider.id)) } };
+        // each time is open for every doctor asked about unless the test pins doctors (decisions 2746, 2747 give each
+        // visit kind its own doctor)
+        const each = opts.pinned ? all : all.flatMap((x) => provs.map((p) => ({ ...x, provider: { id: p } })));
+        const seen = new Set<string>();
+        return { status: 200, json: { slots: each.filter((x) => x.start >= from && x.start <= to && provs.includes(x.provider.id))
+          .filter((x) => { const k = `${x.start}-${x.provider.id}`; if (seen.has(k)) return false; seen.add(k); return true; }) } };
       }
       if (path === '/patient/900') return { status: 200, json: { id: 900, ...(opts.dob === undefined ? {} : { dateOfBirth: opts.dob }), relationships: { primaryContact: { id: 900 } } } };
       if (path.startsWith('/appointmentREST?patientId=900')) {
@@ -96,7 +101,7 @@ function fakeAscend(opts: Opts = {}) {
 const posted = (f: { calls: string[] }) => f.calls.includes('POST /appointmentREST/appointmentWithPatientLite');
 
 test("find_open_times: a New Patient exam gets Dr. Taj's openings in NEW PATIENTS", async () => {
-  const f = fakeAscend();
+  const f = fakeAscend({ pinned: true });
   const r: any = await findOpenTimes(f.s, { visit_kind: 'new_patient' }, NOW);
   assert.equal(r.ok, true);
   assert.deepEqual(r.openings.map((o: any) => o.start), ['2026-12-05T09:00']);
@@ -112,9 +117,9 @@ test('find_open_times: each kind in its column and length, either doctor; a mess
   assert.deepEqual(f.asked.at(-1), { operatory: 'EXTRA', duration: '30', providers: '1,2', from: '2026-11-19' });
   const fill: any = await findOpenTimes(f.s, { visit_kind: 'filling' }, NOW);
   assert.deepEqual(fill.openings.map((o: any) => o.start), ['2026-12-01T08:30', '2026-12-03T10:00', '2026-12-05T09:00']);
-  assert.deepEqual(f.asked.at(-1), { operatory: 'SRP/FILLS', duration: '30', providers: '1,2', from: '2026-11-26' });
+  assert.deepEqual(f.asked.at(-1), { operatory: 'SRP/FILLS', duration: '30', providers: '2', from: '2026-11-26' });
   await findOpenTimes(f.s, { visit_kind: 'extraction', in_pain: true }, NOW);
-  assert.deepEqual(f.asked.at(-1), { operatory: 'SRP/FILLS', duration: '60', providers: '1,2', from: '2026-11-26' });
+  assert.deepEqual(f.asked.at(-1), { operatory: 'SRP/FILLS', duration: '60', providers: '1', from: '2026-11-26' });
   // decisions 2742, 2744, 2745: approved pre-auth visits in their own columns and lengths
   for (const [args, col, mins] of [[{ visit_kind: 'crown' }, 'CROWN PREP', '60'], [{ visit_kind: 'crown', teeth: 2 }, 'CROWN PREP', '90'],
       [{ visit_kind: 'crown', teeth: 3 }, 'CROWN PREP', '120'], [{ visit_kind: 'crown', teeth: 5 }, 'CROWN PREP', '120'],
@@ -218,10 +223,21 @@ test("the visit is exactly what Ascend's own Appointment model sends", () => {
   assert.deepEqual(newAppointment(sl, 19000000000764, 19000015200389, 60), { ...MODEL_JSON, endDateTime: 1796149800000 + 3600000, duration: 60 });
 });
 
-test("when Dr. Taj has no opening, any open doctor's, Saturdays and Mondays first then earliest", async () => {
-  const f = fakeAscend({ tajSlots: false });
+test("a New Patient exam is Dr. Taj's only: with no opening of hers, nothing from Dr. Rai (decision 2747)", async () => {
+  const f = fakeAscend({ tajSlots: false, pinned: true });
   const r: any = await findOpenTimes(f.s, { visit_kind: 'new_patient' }, NOW);
-  assert.deepEqual(r.openings.map((o: any) => o.start), ['2026-12-01T08:30', '2026-12-03T10:00']);
+  assert.deepEqual(r.openings, []);
+  assert.equal(f.asked.at(-1)!.providers, '2');
+});
+
+// Decision 2746: each visit kind on its own doctor's schedule.
+test('each visit kind asks for its own doctor: Dr. Taj fillings and SRP, Dr. Rai extractions and crowns, either for the rest', async () => {
+  const f = fakeAscend();
+  for (const [kind, provs] of [['new_patient', '2'], ['filling', '2'], ['srp', '2'], ['extraction', '1'], ['crown', '1'],
+      ['seat', '1'], ['limited', '1,2'], ['impression', '1,2'], ['bite_block', '1,2']]) {
+    await findOpenTimes(f.s, { visit_kind: kind }, NOW);
+    assert.equal(f.asked.at(-1)!.providers, provs, kind);
+  }
 });
 
 test('a canceled visit at the same start and column is not taken for the new one on read-back', async () => {
@@ -243,7 +259,7 @@ const SIXTEEN = Date.parse('2010-11-19T00:00:00Z');      // 16 on 2026-11-19
 const SEEN = [{ id: 1, status: 'COMPLETE', startDateTime: at('2026-10-01', '09:00') }];
 
 test("under 16 and seen before: Dr. Rai's openings only, from find_open_times and book", async () => {
-  const f = fakeAscend({ dob: KID, history: SEEN });
+  const f = fakeAscend({ dob: KID, history: SEEN, pinned: true });
   const r: any = await findOpenTimes(f.s, { visit_kind: 'filling', patient_id: '900' }, NOW);
   assert.deepEqual(r.openings.map((o: any) => o.start), ['2026-12-01T08:30', '2026-12-03T10:00']);
   assert.deepEqual(f.asked.at(-1), { operatory: 'SRP/FILLS', duration: '30', providers: '1', from: '2026-11-26' });
@@ -252,7 +268,7 @@ test("under 16 and seen before: Dr. Rai's openings only, from find_open_times an
   assert.ok(!posted(f));
   assert.equal(((await book(f.s, { patient_id: '900', start: '2026-12-01T08:30', visit_kind: 'filling' }, NOW)) as any).ok, true);
   assert.deepEqual(f.saved().appointment.provider, { id: 1 });
-  const pain = fakeAscend({ dob: KID, history: SEEN });
+  const pain = fakeAscend({ dob: KID, history: SEEN, pinned: true });
   const p: any = await findOpenTimes(pain.s, { visit_kind: 'limited', in_pain: true, patient_id: '900' }, NOW);
   assert.deepEqual(p.openings.map((o: any) => o.start), ['2026-11-20T09:00']);
 });
@@ -266,17 +282,18 @@ test('under 16 and never seen: book refuses; find_open_times still answers, so a
     assert.ok(!posted(f));
     const r: any = await findOpenTimes(f.s, { visit_kind: 'filling', patient_id: '900' }, NOW);
     assert.equal(r.ok, true);
-    assert.equal(f.asked.at(-1)!.providers, '1,2');
+    assert.equal(f.asked.at(-1)!.providers, '2');   // a filling is Dr. Taj's (decision 2746)
   }
 });
 
-test('16 today, or no date of birth on the record: any open doctor, as before', async () => {
-  for (const dob of [SIXTEEN, undefined]) {
-    const f = fakeAscend({ dob });
-    await findOpenTimes(f.s, { visit_kind: 'filling', patient_id: '900' }, NOW);
-    assert.equal(f.asked.at(-1)!.providers, '1,2');
-    assert.equal(((await book(f.s, { patient_id: '900', start: '2026-12-05T09:00', visit_kind: 'filling' }, NOW)) as any).ok, true);
-  }
+test("16 or 17: Dr. Rai's openings, even for a filling (decision 2746); no date of birth: the visit's own doctor", async () => {
+  const sixteen = fakeAscend({ dob: SIXTEEN });
+  await findOpenTimes(sixteen.s, { visit_kind: 'filling', patient_id: '900' }, NOW);
+  assert.equal(sixteen.asked.at(-1)!.providers, '1');
+  assert.equal(((await book(sixteen.s, { patient_id: '900', start: '2026-12-05T09:00', visit_kind: 'filling' }, NOW)) as any).ok, true);
+  const none = fakeAscend();
+  await findOpenTimes(none.s, { visit_kind: 'filling', patient_id: '900' }, NOW);
+  assert.equal(none.asked.at(-1)!.providers, '2');
 });
 
 test('under 16 and seen before, with no bookable Dr. Rai: nothing offered and nothing booked', async () => {
