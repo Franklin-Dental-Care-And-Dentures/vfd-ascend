@@ -42,7 +42,8 @@ function fake(opts: { visits?: any[]; missed?: any[] } = {}) {
       if (path === '/patient/900') return { status: 200, json: { id: 900 } };
       if (path.startsWith('/appointmentREST?patientId=900')) return { status: 200, json: opts.visits ?? [] };
       if (path.startsWith('/missedAppointment?patientIds=900')) return { status: 200, json: opts.missed ?? [] };
-      if (path === '/bootstrap/operatory') return { status: 200, json: [{ id: 50, name: 'NEW PATIENTS' }, { id: 49, name: 'SRP/FILLS' }] };
+      if (path === '/bootstrap/operatory') return { status: 200, json: [{ id: 50, name: 'NEW PATIENTS' }, { id: 49, name: 'SRP/FILLS' },
+        { id: 51, name: null, shortName: 'CROWN SEATS' }] };
       if (path === '/patientInsurancePlanREST/900') return { status: 200, json: [{ subscriberInsurancePlan: { carrierInsurancePlan: { id: 302 } } }] };
       if (path === '/patientInsurancePlanREST/901') return { status: 200, json: [] };
       if (path === '/recare/list') return { status: 200, json: [{ type: 'Fillings', procedures: [{ adaCode: 'D2391' }] },
@@ -68,7 +69,9 @@ test('find_patient: two of name, birth date, phone; a card with upcoming visits 
   const f = fake({ visits: [
     { id: 7, status: 'UNCONFIRMED', startDateTime: day('2026-12-05', 14), operatory: { id: 50 } },
     { id: 8, status: 'COMPLETE', startDateTime: day('2026-10-01'), operatory: { id: 49 } },
-    { id: 9, status: 'CONFIRMED', startDateTime: day('2026-12-10', 15), operatory: { id: 49 } }] });
+    { id: 9, status: 'CONFIRMED', startDateTime: day('2026-12-10', 15), operatory: { id: 49 },
+      other: 'UL Fills/SRP', note: 'NV: Ul fills and clean.\nScheduled by- Vida' },
+    { id: 10, status: 'UNCONFIRMED', startDateTime: day('2026-12-11', 9), operatory: { id: 51 }, other: '  ', labCase: { id: 3 } }] });
   assert.deepEqual(await findPatient(f.s, { last_name: 'Testerson', phone: '5135551111' }, NOW),
     { ok: false, error: 'give at least two of: full name, date of birth, phone' });
   const r: any = await findPatient(f.s, { first_name: 'test', last_name: 'TESTERSON', phone: '(513) 555-1111' }, NOW);
@@ -78,7 +81,12 @@ test('find_patient: two of name, birth date, phone; a card with upcoming visits 
   assert.equal(c.patient_id, '900');
   assert.equal(c.date_of_birth, '1980-01-01');
   assert.deepEqual(c.upcoming.map((u: any) => [u.id, u.start, u.visit_kind, u.status]),
-    [['7', '2026-12-05T14:00', 'new_patient', 'Scheduled'], ['9', '2026-12-10T15:00', null, 'Confirmed']]);
+    [['7', '2026-12-05T14:00', 'new_patient', 'Scheduled'], ['9', '2026-12-10T15:00', null, 'Confirmed'],
+      ['10', '2026-12-11T09:00', null, 'Scheduled']]);
+  // each visit's column (short name when there is no name), Other box and Note, for the confirm verdict (decision 2750)
+  assert.deepEqual(c.upcoming.map((u: any) => [u.column, u.other, u.note, u.lab]),
+    [['NEW PATIENTS', null, null, false], ['SRP/FILLS', 'UL Fills/SRP', 'NV: Ul fills and clean.\nScheduled by- Vida', false],
+      ['CROWN SEATS', null, null, true]]);
   assert.deepEqual([c.insurance, c.other_coverage], ['humana', null]);
   assert.deepEqual([c.treatment_plan, c.due], [['extraction', 'filling'], 'cleaning']);
   assert.equal('not_read' in c, false);

@@ -9,7 +9,9 @@
 // - the card's insurance and other_coverage: from the record (insurance.ts); treatment_plan and due: from the record,
 //   named by the office's own recall lists (plan.ts, decision 2197); seen_before: a past visit marked Complete (the
 //   under-16 rule, decisions 2251, 2252); next_visit: the NV part of the newest finished clinical note (nv.ts,
-//   decisions 2729-2732), null when there is none. Nothing here prints or keeps patient data.
+//   decisions 2729-2732), null when there is none. Each upcoming visit also gives its column (the operatory's name, or
+//   its short name when it has none: CROWN SEATS), other (the Other box) and note (the Note), for the engine's
+//   confirm verdict (decision 2750). Nothing here prints or keeps patient data.
 import { digits, dobFromEpoch, type Caller } from './patients.ts';
 import { local, seenBefore } from './booking.ts';
 import { coverage } from './insurance.ts';
@@ -49,6 +51,8 @@ export function strikesInForce(dates: string[], today: string, countFrom = ''): 
   return [n, yearAfter(ds[ds.length - 1])];
 }
 
+const text = (v: unknown): string | null => (typeof v === 'string' && v.trim() !== '' ? v.trim() : null);
+
 const rowsOf = (j: any): any[] => (Array.isArray(j) ? j : j?.appointments ?? j?.missedAppointments ?? j?.results ?? []);
 
 // The patient's missed visits that are strikes, one per visit, dated by the visit's day (Eastern).
@@ -79,7 +83,7 @@ async function card(s: Caller, r: any, nowMs: number) {
   const visits = all
     .filter((v) => UPCOMING[v?.status] && typeof v?.startDateTime === 'number' && v.startDateTime > nowMs)
     .sort((x, y) => x.startDateTime - y.startDateTime);
-  const cols = new Map<number, string>(((((await s.call('GET', '/bootstrap/operatory')).json) as any[]) ?? []).map((o) => [o.id, String(o.name ?? '')]));
+  const cols = new Map<number, string>(((((await s.call('GET', '/bootstrap/operatory')).json) as any[]) ?? []).map((o) => [o.id, String(o.name || o.shortName || '').trim()]));
   const cov = await coverage(s, pid, nowMs);
   const pd = await planAndDue(s, pid, nowMs);
   const nv = await nextVisit(s, pid);
@@ -88,7 +92,7 @@ async function card(s: Caller, r: any, nowMs: number) {
     phone: r.phone ? digits(r.phone) : null, insurance: cov.insurance, other_coverage: cov.other_coverage,
     upcoming: visits.map((v) => { const t = local(v.startDateTime); const col = cols.get(v.operatory?.id) ?? '';
       return { id: String(v.id), start: `${t.date}T${t.time}`, visit_kind: KIND_BY_COLUMN[col] ?? null, column: col,
-        status: UPCOMING[v.status], lab: Boolean(v.labCase) }; }),
+        status: UPCOMING[v.status], lab: Boolean(v.labCase), other: text(v.other), note: text(v.note) }; }),
     seen_before: seenBefore(all, nowMs), treatment_plan: pd.treatment_plan, due: pd.due, next_visit: nv,
   };
 }
