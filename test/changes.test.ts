@@ -17,7 +17,7 @@ function fake(opts: { strikes?: number; dob?: number; seen?: boolean; rai?: bool
   const writes: string[] = [];
   let n = 5000;
   const visits = new Map<number, any>([
-    [71, v(71, 49, at('2026-12-01', '09:00'), 60)],                    // extraction, 12 days out
+    [71, v(71, 49, at('2026-12-01', '09:00'), 60, 'UNCONFIRMED', { other: '#30 EXT', note: 'NV: #30 ext\nScheduled by- Vida' })],                    // extraction, 12 days out
     [72, v(72, 47, at('2026-11-20', '09:00'), 30)],                    // limited, 17 hours out
     [73, v(73, 49, at('2026-11-10', '09:00'), 30, 'NOSHOW')],
     [74, v(74, 51, at('2026-12-02', '09:00'), 30)],                    // crown prep: not a link visit
@@ -107,6 +107,9 @@ test('reschedule with notice: the same kind at a new opening, saved before the o
   assert.deepEqual(await reschedule(f.s, { appointment_id: '71', new_start: '2026-12-04T10:00' }, NOW),
     { ok: true, old_status: 'Canceled by Office', strike_added: false, appointment_id: '5001', start: '2026-12-04T10:00', visit_kind: 'extraction' });
   assert.deepEqual(f.writes, ['new 5001 op 49 60 min', 'status 71 CANCELLEDBYOFF']);
+  // the moved visit keeps its Other box and Note
+  const moved: any = (await f.s.call('GET', '/appointmentREST/5001')).json;
+  assert.deepEqual([moved.other, moved.note], ['#30 EXT', 'NV: #30 ext\nScheduled by- Vida']);
 });
 
 test('reschedule under 24 hours: confirm first; Broken; refused when it would be the third strike', async () => {

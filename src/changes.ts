@@ -87,7 +87,10 @@ export async function reschedule(s: Caller, a: Record<string, any>, nowMs = Date
   const match = found.find((x) => x.opening.start === a.new_start);
   if (!match) return refuse('not an opening the window and hours rules allow for this visit');
 
-  const made = await place(s, p, match.slot, col.minutes);
+  // the moved visit keeps its Other box and Note (a move dropped them: Vida reads them to know what a visit is for)
+  const keep = { other: typeof v.other === 'string' && v.other.trim() ? v.other : undefined,
+    note: typeof v.note === 'string' && v.note.trim() ? v.note : undefined };
+  const made = await place(s, p, match.slot, col.minutes, keep);
   if (!made.ok) return made;
   const status = under ? 'BROKEN' : 'CANCELLEDBYOFF';
   const closed = await setStatus(s, pid, String(v.id), status, REASON_MOVE, nowMs);
