@@ -24,7 +24,7 @@ export type Caller = { call(method: 'GET' | 'POST', path: string, body?: unknown
 
 export type NewPatient = {
   first_name: string; last_name: string; date_of_birth: string; phone: string;
-  gender?: 'female' | 'male'; street?: string; city?: string; state?: string; zip?: string; email?: string;
+  gender?: 'female' | 'male' | 'other'; street?: string; city?: string; state?: string; zip?: string; email?: string;
   plan?: string;
 };
 
@@ -55,6 +55,15 @@ export function ageOn([y, m, d]: [number, number, number], today: string): numbe
   return ty - y - (tm < m || (tm === m && td < d) ? 1 : 0);
 }
 
+// The state as Ascend's own form sends it: two letters (TEST 73184: the engine says the name, 'Ohio', and Ascend
+// answered HTTP 400 to 'OHIO'). A name or a code is taken; anything else is left out, never guessed.
+const STATE_CODES: Record<string, string> = { 'ALABAMA': 'AL', 'ALASKA': 'AK', 'ARIZONA': 'AZ', 'ARKANSAS': 'AR', 'CALIFORNIA': 'CA', 'COLORADO': 'CO', 'CONNECTICUT': 'CT', 'DELAWARE': 'DE', 'DISTRICT OF COLUMBIA': 'DC', 'FLORIDA': 'FL', 'GEORGIA': 'GA', 'HAWAII': 'HI', 'IDAHO': 'ID', 'ILLINOIS': 'IL', 'INDIANA': 'IN', 'IOWA': 'IA', 'KANSAS': 'KS', 'KENTUCKY': 'KY', 'LOUISIANA': 'LA', 'MAINE': 'ME', 'MARYLAND': 'MD', 'MASSACHUSETTS': 'MA', 'MICHIGAN': 'MI', 'MINNESOTA': 'MN', 'MISSISSIPPI': 'MS', 'MISSOURI': 'MO', 'MONTANA': 'MT', 'NEBRASKA': 'NE', 'NEVADA': 'NV', 'NEW HAMPSHIRE': 'NH', 'NEW JERSEY': 'NJ', 'NEW MEXICO': 'NM', 'NEW YORK': 'NY', 'NORTH CAROLINA': 'NC', 'NORTH DAKOTA': 'ND', 'OHIO': 'OH', 'OKLAHOMA': 'OK', 'OREGON': 'OR', 'PENNSYLVANIA': 'PA', 'RHODE ISLAND': 'RI', 'SOUTH CAROLINA': 'SC', 'SOUTH DAKOTA': 'SD', 'TENNESSEE': 'TN', 'TEXAS': 'TX', 'UTAH': 'UT', 'VERMONT': 'VT', 'VIRGINIA': 'VA', 'WASHINGTON': 'WA', 'WEST VIRGINIA': 'WV', 'WISCONSIN': 'WI', 'WYOMING': 'WY' };
+export function stateCode(st: unknown): string | null {
+  const t = String(st ?? '').trim().toUpperCase().replace(/\s+/g, ' ');
+  if (Object.values(STATE_CODES).includes(t)) return t;
+  return STATE_CODES[t] ?? null;
+}
+
 export function newPatientBody(p: NewPatient, born: [number, number, number],
     ids: { billingType: number; location: number; chartNumber: string }) {
   const first = p.first_name.trim();
@@ -62,7 +71,8 @@ export function newPatientBody(p: NewPatient, born: [number, number, number],
   const address: Record<string, string> = {};
   if (p.street?.trim()) address.address1 = p.street.trim();
   if (p.city?.trim()) address.city = p.city.trim();
-  if (p.state?.trim()) address.state = p.state.trim().toUpperCase();
+  const code = stateCode(p.state);
+  if (code) address.state = code;
   if (p.zip?.trim()) address.postalCode = p.zip.trim();
   const body: Record<string, unknown> = {
     phones: [{ sequence: 1, type: 'MOBILE', number: digits(p.phone) }],
@@ -70,7 +80,8 @@ export function newPatientBody(p: NewPatient, born: [number, number, number],
     patientConnectionNotes: [], relatedPatients: [], preferredDays: {}, preferredTimes: {},
     preferredLocation: { id: ids.location }, firstName: first, lastName: last,
   };
-  if (p.gender) body.gender = p.gender === 'female' ? 'F' : 'M';
+  // male or female only: a caller who chose other is not recorded as male (TEST 73184); the field is left blank
+  if (p.gender === 'female' || p.gender === 'male') body.gender = p.gender === 'female' ? 'F' : 'M';
   Object.assign(body, {
     dateOfBirth: dobEpoch(born), status: 'NEW', isDuplicated: false, chartNumberGenerationUnavailable: false,
     patientAddress: address, primaryEmail: p.email?.trim() ? { address: p.email.trim() } : {},

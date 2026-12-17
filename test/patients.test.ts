@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ageOn, createPatient, digits, dobEpoch, dobFromEpoch, dobTyped, newPatientBody, parseDay, readBackDiff,
-  type Caller } from '../src/patients.ts';
+  stateCode, type Caller } from '../src/patients.ts';
 
 const TODAY = '2026-11-19';
 const TEST = { first_name: 'Test', last_name: 'Testerson', date_of_birth: '1980-01-01', phone: '(513) 555-1111',
@@ -111,4 +111,17 @@ test('readBackDiff ignores fields Ascend fills in itself', () => {
   const got = { ...structuredClone(sent), id: 900, status: 'ACTIVE', chartNumber: 'X1',
     patientAddress: { ...sent.patientAddress, id: 3, address2: null } };
   assert.deepEqual(readBackDiff(sent, got), []);
+});
+
+test('a state said by name goes as its two letters, an unknown one is left out; gender other is left blank (TEST 73184)', () => {
+  assert.equal(stateCode('Ohio'), 'OH');
+  assert.equal(stateCode('west  virginia'), 'WV');
+  assert.equal(stateCode('oh'), 'OH');
+  assert.equal(stateCode('Ohioo'), null);
+  const ids = { billingType: 1, location: 2, chartNumber: 'X1' };
+  const b: any = newPatientBody({ ...TEST, state: 'Ohio', gender: 'other' as any }, [1990, 6, 15], ids);
+  assert.equal(b.patientAddress.state, 'OH');
+  assert.equal('gender' in b, false);
+  const c: any = newPatientBody({ ...TEST, state: 'Ohioo' }, [1990, 6, 15], ids);
+  assert.equal('state' in c.patientAddress, false);
 });
