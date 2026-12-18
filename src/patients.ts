@@ -75,7 +75,9 @@ export function newPatientBody(p: NewPatient, born: [number, number, number],
   if (code) address.state = code;
   if (p.zip?.trim()) address.postalCode = p.zip.trim();
   const body: Record<string, unknown> = {
-    phones: [{ sequence: 1, type: 'MOBILE', number: digits(p.phone) }],
+    // the mobile is marked OK for texts, so send_forms texts the forms (decisions 2770, 2771: a new patient is not
+    // asked; everyone expects the forms by text); Ascend's own form sends no mark, which leaves texts off
+    phones: [{ sequence: 1, type: 'MOBILE', number: digits(p.phone), smsAuthorizationStatus: 'OPT_IN' }],
     referredPatients: [], relationships: { primaryContact: {} }, patientInsurancePlans: [], patientMedicalAlerts: [],
     patientConnectionNotes: [], relatedPatients: [], preferredDays: {}, preferredTimes: {},
     preferredLocation: { id: ids.location }, firstName: first, lastName: last,

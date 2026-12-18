@@ -43,9 +43,11 @@ test('formats: phone digits, date parsing, epoch at UTC midnight, the date as th
 // The body Ascend's own form sent for Test Testerson (caught and aborted at 16:02 ET 2026-11-19, nothing created).
 const FORM_BODY = {"phones":[{"sequence":1,"type":"MOBILE","number":"5135551111"}],"referredPatients":[],"relationships":{"primaryContact":{}},"patientInsurancePlans":[],"patientMedicalAlerts":[],"patientConnectionNotes":[],"relatedPatients":[],"preferredDays":{},"preferredTimes":{},"preferredLocation":{"id":19000000000764},"firstName":"Test","lastName":"Testerson","gender":"M","dateOfBirth":315532800000,"status":"NEW","isDuplicated":false,"chartNumberGenerationUnavailable":false,"patientAddress":{"address1":"123 Main Street","city":"Cincinnati","state":"OH","postalCode":"45231"},"primaryEmail":{},"languageType":"ENGLISH","contactMethod":"CALL_ME","patientAmount":100,"paymentUnit":"PERCENT","povertyLevel":100,"races":[],"billingType":{"id":19000000004323},"chartNumber":"TT6531A","displayFullName":"Test Testerson"};
 
-test("the body is exactly what Ascend's own form sends", () => {
+test("the body is exactly what Ascend's own form sends, plus the mobile marked OK for texts (decision 2771)", () => {
   const b = newPatientBody(TEST, [1980, 1, 1], { billingType: 19000000004323, location: 19000000000764, chartNumber: 'TT6531A' });
-  assert.deepEqual(JSON.parse(JSON.stringify(b)), FORM_BODY);
+  const want = structuredClone(FORM_BODY);
+  (want.phones[0] as any).smsAuthorizationStatus = 'OPT_IN';
+  assert.deepEqual(JSON.parse(JSON.stringify(b)), want);
 });
 
 test('the body has the form fields: NEW, default billing type, the one location, 10-digit mobile, 2-letter state', () => {
@@ -53,7 +55,7 @@ test('the body has the form fields: NEW, default billing type, the one location,
   assert.equal(b.status, 'NEW');
   assert.equal(b.gender, 'M');
   assert.equal(b.dateOfBirth, 315532800000);
-  assert.deepEqual(b.phones, [{ sequence: 1, type: 'MOBILE', number: '5135551111' }]);
+  assert.deepEqual(b.phones, [{ sequence: 1, type: 'MOBILE', number: '5135551111', smsAuthorizationStatus: 'OPT_IN' }]);
   assert.deepEqual(b.patientAddress, { address1: '123 Main Street', city: 'Cincinnati', state: 'OH', postalCode: '45231' });
   assert.deepEqual(b.billingType, { id: 8 });
   assert.deepEqual(b.preferredLocation, { id: 500 });
