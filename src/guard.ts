@@ -27,7 +27,8 @@ export function verdict(s: GuardState, now: Date): Verdict {
     return { ok: false, why: `${fails} failed sign-ins today; none more until tomorrow` };
   }
   const last = s.attempts.at(-1);
-  if (last && !last.ok) {
+  // a person's clear also lifts the 15-minute hold of a failure before it (decision 2787: Dewayne's word to go now)
+  if (last && !last.ok && !(s.cleared_at && last.at <= s.cleared_at)) {
     const next = new Date(new Date(last.at).getTime() + RETRY_AFTER_MS);
     if (now < next) {
       return { ok: false, why: 'the last sign-in failed; one retry 15 minutes after it', retry_at: next.toISOString() };

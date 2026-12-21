@@ -75,3 +75,12 @@ test('the file keeps the state across restarts, and a broken file counts as stop
   writeFileSync(join(dir, 'signin-guard.json'), '{not json');
   assert.equal(new SignInGuard(dir).check().ok, false);
 });
+
+test('a person clearing the guard lifts the 15-minute hold of the failure before it; the daily cap still holds', () => {
+  const now = new Date('2026-12-21T18:40:00Z');
+  const s = { attempts: [{ at: '2026-12-21T18:30:00Z', ok: false, why: 'stuck' }], stopped: null, cleared_at: null };
+  assert.equal(verdict(s, now).ok, false);
+  assert.equal(verdict(cleared(s, new Date('2026-12-21T18:39:00Z')), now).ok, true);
+  const three = { attempts: [1, 2, 3].map((i) => ({ at: `2026-12-21T1${i}:00:00Z`, ok: false, why: 'x' })), stopped: null, cleared_at: null };
+  assert.equal(verdict(cleared(three, new Date('2026-12-21T18:39:00Z')), now).ok, false);
+});
