@@ -4,7 +4,9 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { FAILS_IN_A_ROW_TO_STOP, FAILS_PER_DAY, RETRY_AFTER_MS, TZ } from './config.ts';
 
-export type Attempt = { at: string; ok: boolean; why: string };
+// counts: whether a failure counts toward the guard (decision 2793: only a password Ascend rejects counts). Rows
+// written before it have no counts field; for them, a failure counts only when its why starts with 'rejected'.
+export type Attempt = { at: string; ok: boolean; why: string; counts?: boolean };
 export type Stop = { at: string; why: string; code_prompt: boolean };
 export type GuardState = { attempts: Attempt[]; stopped: Stop | null; cleared_at: string | null };
 export type Verdict = { ok: true } | { ok: false; why: string; retry_at?: string };
@@ -16,6 +18,12 @@ export function etDay(d: Date): string {
     .format(d);
 }
 
+// A failure that counts toward the guard: a password Ascend rejected (decision 2793). A page that does not load, a
+// missing password box or a network drop is not the password's fault and never stops Vida.
+export function counted(a: Attempt): boolean {
+  return !a.ok && (a.counts ?? a.why.startsWith('rejected'));
+}
+
 // May the link try to sign in now?
 export function verdict(s: GuardState, now: Date): Verdict {
   if (s.stopped) {
@@ -23,11 +31,12 @@ export function verdict(s: GuardState, now: Date): Verdict {
   }
   const today = etDay(now);
   // failures a person has cleared no longer count toward the day's cap (Dewayne 13:48 ET 2026-12-21)
-  const fails = s.attempts.filter((a) => !a.ok && etDay(new Date(a.at)) === today && !(s.cleared_at && a.at <= s.cleared_at)).length;
+  const fails = s.attempts.filter((a) => counted(a) && etDay(new Date(a.at)) === today && !(s.cleared_at && a.at <= s.cleared_at)).length;
   if (fails >= FAILS_PER_DAY) {
     return { ok: false, why: `${fails} failed sign-ins today; none more until tomorrow` };
   }
-  const last = s.attempts.at(-1);
+  // the 15-minute hold follows only a counted failure; a failure that does not count is tried again right away
+  const last = s.attempts.filter((a) => a.ok || counted(a)).at(-1);
   // a person's clear also lifts the 15-minute hold of a failure before it (decision 2787: Dewayne's word to go now)
   if (last && !last.ok && !(s.cleared_at && last.at <= s.cleared_at)) {
     const next = new Date(new Date(last.at).getTime() + RETRY_AFTER_MS);
@@ -38,20 +47,22 @@ export function verdict(s: GuardState, now: Date): Verdict {
   return { ok: true };
 }
 
-// Failed sign-ins in a row at the end of the list, counting only those after the last time a person cleared a stop.
+// Counted failures in a row at the end of the list, only those after the last time a person cleared a stop; a
+// failure that does not count is passed over, neither adding to the run nor breaking it.
 export function failsInARow(s: GuardState): number {
   let n = 0;
   for (let i = s.attempts.length - 1; i >= 0; i--) {
     const a = s.attempts[i];
     if (a.ok || (s.cleared_at && a.at <= s.cleared_at)) break;
-    n++;
+    if (counted(a)) n++;
   }
   return n;
 }
 
-export function recorded(s: GuardState, ok: boolean, why: string, now: Date): GuardState {
-  const next: GuardState = { ...s, attempts: [...s.attempts, { at: now.toISOString(), ok, why }].slice(-50) };
-  if (!ok) {
+export function recorded(s: GuardState, ok: boolean, why: string, now: Date, counts = !ok): GuardState {
+  const a: Attempt = ok ? { at: now.toISOString(), ok, why } : { at: now.toISOString(), ok, why, counts };
+  const next: GuardState = { ...s, attempts: [...s.attempts, a].slice(-50) };
+  if (counted(a)) {
     const n = failsInARow(next);
     if (n >= FAILS_IN_A_ROW_TO_STOP) {
       next.stopped = { at: now.toISOString(), why: `${n} failed sign-ins in a row; last: ${why}`, code_prompt: false };
@@ -96,8 +107,8 @@ export class SignInGuard {
     return verdict(this.state(), now);
   }
 
-  record(ok: boolean, why: string, now = new Date()): GuardState {
-    const s = recorded(this.state(), ok, why, now);
+  record(ok: boolean, why: string, now = new Date(), counts = !ok): GuardState {
+    const s = recorded(this.state(), ok, why, now, counts);
     this.#save(s);
     return s;
   }

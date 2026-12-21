@@ -182,9 +182,12 @@ export class AscendSession {
       alert('signin-code', 'Ascend asked for a sign-in code. Sign-in is stopped; Dewayne finishes it over VNC.');
       throw new SignInRefused('Ascend asked for a sign-in code; sign-in stopped');
     }
-    const s = this.guard.record(false, `${outcome}: ${detail}`);
+    // only a password Ascend rejected counts toward the guard (decision 2793); anything else is tried again at once
+    const counts = outcome === 'rejected';
+    const s = this.guard.record(false, `${outcome}: ${detail}`, new Date(), counts);
     alert('signin-failed', `Ascend sign-in failed (${outcome}: ${detail}).` +
-      (s.stopped ? ' Sign-in is stopped until a person clears it.' : ' One retry no sooner than 15 minutes.'));
+      (!counts ? ' Not a rejected password, so it does not count; the next call tries again at once.'
+        : s.stopped ? ' Sign-in is stopped until a person clears it.' : ' One retry no sooner than 15 minutes.'));
     throw new SignInRefused(`sign-in failed (${outcome}: ${detail})`);
   }
 

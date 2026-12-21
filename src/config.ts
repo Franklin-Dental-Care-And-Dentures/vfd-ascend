@@ -20,8 +20,10 @@ export const STATE_DIR = process.env.VFD_ASCEND_STATE ?? '/home/npreg/.vfd-ascen
 // Fonts hang the page (TEST 51122), and analytics and support widgets get no Ascend page data (8.8.3).
 export const ALLOWED_HOSTS = new Set([LIVE_HOST, AUTH_HOST, 'cdn.auth0.com', 'apps.prod.dentrixascend.com']);
 
-// Sign-in guard (decision 784 point 5): after a failed sign-in, one retry no sooner than 15 minutes later; a second
-// failure in a row stops sign-in until a person clears it; never more than 3 failed sign-ins in a day (Eastern).
+// Sign-in guard (decision 784 point 5, narrowed by decision 2793): only a password Ascend rejects counts. After one,
+// one retry no sooner than 15 minutes later; a second in a row stops sign-in until a person clears it; never more
+// than 3 in a day (Eastern). Any other failure (page, password box, network) does not count and is tried again at
+// once, on the next call.
 // A code prompt stops at once: Dewayne signs in over VNC.
 export const RETRY_AFTER_MS = 15 * 60 * 1000;
 export const FAILS_PER_DAY = 3;
