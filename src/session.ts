@@ -5,7 +5,7 @@
 //
 // Nothing here prints or keeps patient data: errors carry the method, the path without its query and the status.
 import { readFileSync } from 'node:fs';
-import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
+import { chromium, type Browser, type BrowserContext, type Locator, type Page } from 'playwright';
 import { alert } from './alert.ts';
 import { ALLOWED_HOSTS, AUTH_HOST, BASE, LIVE_HOST, LOGIN_URL, ORGANIZATION, PASS_FILE, TZ, USER_FILE } from './config.ts';
 import type { SignInGuard } from './guard.ts';
@@ -42,6 +42,28 @@ export async function pagePlace(page: Page): Promise<string> {
     .map((el) => `${(el as HTMLInputElement).type}:${(el as HTMLInputElement).name || (el as HTMLElement).id}`)
     .join(' ')).catch(() => '?');
   return `at ${u.host}${u.pathname}; fields ${fields || 'none'}`;
+}
+
+// After the user name, Continue opens the password step: Ascend's own #password box, or Henry Schein One's page
+// (auth.henryscheinone.com), whose box has another name (CHECK 68161, 73993). Any visible password box on either
+// counts. If the login page still shows Continue and no box after a few seconds (a click its script did not take),
+// Continue is pressed once more. Null when no box shows within the time allowed.
+export async function passwordAfterContinue(page: Page, onLoginPage: () => boolean, ms = 60000, againAfter = 8000):
+    Promise<Locator | null> {
+  const box = page.locator('input[type="password"]:visible').first();
+  await page.locator('#continue').waitFor({ state: 'visible', timeout: 20000 });
+  await page.click('#continue');
+  const start = Date.now();
+  let again = false;
+  while (Date.now() - start < ms) {
+    if (await box.count()) return box;
+    if (!again && Date.now() - start > againAfter && onLoginPage() && (await page.locator('#continue:visible').count())) {
+      again = true;
+      await page.click('#continue');
+    }
+    await page.waitForTimeout(250);
+  }
+  return null;
 }
 
 export async function submitPassword(page: Page): Promise<void> {
@@ -168,17 +190,24 @@ export class AscendSession {
 
   async #steps(): Promise<[Outcome, string]> {
     const page = this.page!;
-    await page.goto(LOGIN_URL, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    // the whole page, so Ascend's login script is ready before Continue is pressed (OUTAGE 73983: a click before it
+    // was ready did nothing and the sign-in counted as failed)
+    await page.goto(LOGIN_URL, { waitUntil: 'load', timeout: 45000 });
     let u = this.#where();
     if (u.host === LIVE_HOST && SIGNED_IN_PATH.test(u.pathname)) return ['ok', 'already signed in'];
     if (!(u.host === LIVE_HOST && LOGIN_PATH.test(u.pathname))) return ['stuck', `sign-in page not found; at ${u.host}${u.pathname}`];
     await page.fill('#organization', ORGANIZATION);
     await page.fill('#username', readFileSync(USER_FILE, 'utf8').trim());
-    await page.click('#continue');
-    const password = page.locator('#password');
-    // APPROVAL 68163: Ascend hands the password step to Henry Schein One (auth.henryscheinone.com); that page once
-    // took longer than 20 s to show its password box (2026-12-10 09:26 ET) and the sign-in counted as failed.
-    await password.waitFor({ state: 'visible', timeout: 60000 });
+    const password = await passwordAfterContinue(page, () => {
+      const w = this.#where();
+      return w.host === LIVE_HOST && LOGIN_PATH.test(w.pathname);
+    });
+    if (!password) return ['stuck', `no password box within 60 s after Continue; ${await pagePlace(page)}`];
+    if (this.#where().host === AUTH_HOST) {
+      // Henry Schein One's page may ask for the user name again before the password
+      const name = page.locator('input[name="username"]:visible').first();
+      if ((await name.count()) && !(await name.inputValue())) await name.fill(readFileSync(USER_FILE, 'utf8').trim());
+    }
     await password.fill(readFileSync(PASS_FILE, 'utf8').trim());
     const submittedOn = this.#where().host;
     await submitPassword(page);
