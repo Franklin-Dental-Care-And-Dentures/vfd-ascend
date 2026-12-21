@@ -30,3 +30,15 @@ test('acting labels and paths are never clicked or fetched', () => {
   assert.ok(NEVER_TOGGLE.test('Sign out') && !NEVER_TOGGLE.test('Schedule'));
   assert.ok(ACTING_PATH.test('/pm/logout') && !ACTING_PATH.test('/pm/reports/production'));
 });
+
+test('report mode lets through only named report reads', async () => {
+  const { reportPostAllowed, RUN_LABEL } = await import('../scripts/crawl-menus.ts');
+  assert.ok(reportPostAllowed('/auditReport/grid'));
+  assert.ok(reportPostAllowed('/daySheetReport') && reportPostAllowed('/paymentAnalysis'));
+  assert.ok(!reportPostAllowed('/patientHealth/create') && !reportPostAllowed('/agedReceivables/create') && !reportPostAllowed('/recare/grid/'));
+  assert.ok(reportPostAllowed('/pentaho/api/repos/%3Apublic%3ACommon%20Reports%3AX.xanalyzer/service/ajax/initRequest'));
+  for (const p of ['/agedReceivables/cancel', '/patient/lite/', '/v2/form/onboard', '/logger/error', '/modules/v1/organization/user-accounts', '/insuranceClaim/attachmentsValidation', '/report/delete'])
+    assert.ok(!reportPostAllowed(p), p);
+  assert.ok(ACTING_PATH.test('/x/reset') && !ACTING_PATH.test('/agedReceivables/preset'));
+  assert.ok(RUN_LABEL.test('Run Report') && !RUN_LABEL.test('Save') && !RUN_LABEL.test('Run Batch'));
+});

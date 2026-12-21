@@ -28,7 +28,27 @@ export const NEVER = /\b(log ?out|sign ?out|exit|delete|remove|void|cancel|save|
 // A pop-up toggle only opens a menu, so only labels that leave or destroy are skipped there.
 export const NEVER_TOGGLE = /\b(log ?out|sign ?out|exit|delete|remove|void)\b/i;
 // GET paths that look like they act.
-export const ACTING_PATH = /(logout|signout|sign-out|log-out|delete|remove|void|cancel|purge|reset)/i;
+export const ACTING_PATH = /(logout|signout|sign-out|log-out|delete|remove|void|cancel|purge|(?<![a-z])reset)/i;
+// Report mode (VFD_CRAWL_REPORTS=1, APPROVAL 74626): the only non-GET requests let through - report reads, named.
+export const REPORT_POSTS = [
+  /^\/auditReport\/grid$/,
+  /^\/pentaho\/api\/repos\/[^/]+\/service\/ajax\/[A-Za-z]+$/,
+  /^\/pentaho\/plugin\/[^/]+\/api\/(report|query|data)[A-Za-z/]*$/,
+  /^\/modules\/v1\/financialreports\/[a-z-]+\/(report|data|grid|summary|query)$/,
+  /^\/(daySheet|paymentAnalysis|depositSlip|productionCollections|production-collections|agedReceivables|providerAR|patientHealth|referralAnalysis|workflowCompliance|clinicalNoteTasks|paymentPlan|timeClock)[A-Za-z/-]*\/(report|grid|data|summary|search|run)$/i,
+  /^\/report\/[A-Za-z/-]+$/,
+  /^\/(daySheetReport|paymentAnalysis)$/,
+];
+export const reportPostAllowed = (path: string) => !ACTING_PATH.test(path) && REPORT_POSTS.some((r) => r.test(path));
+// Buttons pressed on a report screen to run it with its default filters.
+export const RUN_LABEL = /^(run|run report|generate|generate report|view|view report|apply|search|go|show|show report)$/i;
+const REPORT_MODE = process.env.VFD_CRAWL_REPORTS === '1';
+const REPORT_ONLY = (process.env.VFD_CRAWL_ONLY ?? '').split(',').filter(Boolean);
+const REPORT_ROUTES_ALL = ['/pm#report/daySheet', '/pm#home/paymentAnalysis', '/pm#/production-collections-report',
+  '/pm#home/agedReceivables', '/pm#/reports/aged-receivables', '/pm#depositSlipReport', '/pm#paymentPlanReport',
+  '/pm#audit', '/pm#workflowComplianceReport', '/pm#report/bookedOnline', '/pm#referralAnalysis', '/pm#home/patientHealth',
+  '/pm#clinicalNoteTasksReport', '/pm#home/insights', '/pm#report/custom'];
+const REPORT_ROUTES = REPORT_ONLY.length ? REPORT_ONLY : REPORT_ROUTES_ALL;
 
 // A path with record ids masked: long numbers, UUIDs and hex ids become :id.
 export function maskPath(p: string): string {
@@ -74,6 +94,7 @@ type Screen = { route: string; url_masked: string; from: string; via: string; ti
   dialogs: number; error?: string };
 
 const apis = new Map<string, Api>();
+const reqShapes = new Map<string, unknown>();
 const screens = new Map<string, Screen>();
 const queue: { url: string; from: string; via: string }[] = [];
 const seen = new Set<string>();
@@ -103,6 +124,12 @@ async function guardRoute(route: Route) {
     let path = '';
     try { path = new URL(req.url()).pathname; } catch { /* aborted below */ }
     const m = req.method();
+    if (REPORT_MODE && m === 'POST' && reportPostAllowed(path)) {
+      let body: unknown;
+      try { body = req.postDataJSON(); } catch { body = undefined; }
+      reqShapes.set(`POST ${maskPath(path)}`, body === undefined || body === null ? 'not JSON' : shape(body));
+      return route.fallback();
+    }
     if ((m !== 'GET' && m !== 'HEAD') || ACTING_PATH.test(path)) {
       noteApi(req, 0, true);
       return route.abort();
@@ -183,6 +210,42 @@ async function clickRouteless(page: Page, key: string, labels: string[]) {
   }
 }
 
+// Report mode: press the screen's run button (default filters, nothing typed), wait for the data, read the screen
+// again for column headers; for Power Reporting open up to 8 listed reports the same way.
+async function runReport(page: Page, sc: Screen) {
+  const ran: string[] = [];
+  const buttons = page.locator('button:visible, input[type=button]:visible, input[type=submit]:visible, [role=button]:visible');
+  const n = Math.min(await buttons.count(), 60);
+  for (let i = 0; i < n && ran.length < 2; i++) {
+    const b = buttons.nth(i);
+    const label = cleanLabel(await b.innerText().catch(() => '') || await b.getAttribute('value').catch(() => '') || '');
+    if (!RUN_LABEL.test(label)) continue;
+    try { await b.click({ timeout: 3000 }); ran.push(label); } catch { continue; }
+    await page.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
+    await page.waitForTimeout(4000);
+  }
+  if (sc.route === '/pm#report/custom') {
+    const items = page.locator('[role=row]:visible, tr:visible, .file:visible, li a:visible');
+    const m = Math.min(await items.count(), 8);
+    for (let i = 0; i < m; i++) {
+      const it = items.nth(i);
+      const label = cleanLabel(await it.innerText().catch(() => ''));
+      if (!label || NEVER.test(label)) continue;
+      try { await it.dblclick({ timeout: 3000 }); ran.push(`open ${label.slice(0, 40)}`); } catch { continue; }
+      await page.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
+      await page.waitForTimeout(8000);
+      await page.goBack({ timeout: 15000 }).catch(() => {});
+      await page.waitForTimeout(2000);
+    }
+  }
+  if (ran.length) {
+    const r = await readScreen(page);
+    const more = r.tables.map((t) => t.map(cleanLabel).filter(Boolean)).filter((t) => t.length);
+    for (const t of more) if (!sc.tables.some((x) => x.join() === t.join())) sc.tables.push(t);
+  }
+  (sc as Screen & { ran?: string[] }).ran = ran;
+}
+
 async function visit(page: Page, item: { url: string; from: string; via: string }) {
   const key = routeKey(item.url);
   current = key;
@@ -191,7 +254,7 @@ async function visit(page: Page, item: { url: string; from: string; via: string 
   try {
     await page.goto(item.url, { waitUntil: 'domcontentloaded', timeout: 45000 });
     await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
-    await page.waitForTimeout(SETTLE_MS);
+    await page.waitForTimeout(REPORT_MODE ? 6000 : SETTLE_MS);
     const r = await readScreen(page);
     const uniq = <T>(xs: T[], k: (x: T) => string) => { const s = new Set<string>(); return xs.filter((x) => { const v = k(x); if (!v || s.has(v)) return false; s.add(v); return true; }); };
     sc.title = cleanLabel(r.title);
@@ -202,14 +265,17 @@ async function visit(page: Page, item: { url: string; from: string; via: string 
     sc.fields = uniq(r.fields.map((f) => ({ label: cleanLabel(f.label), type: f.type })), (f) => f.label + f.type);
     sc.tables = r.tables.map((t) => t.map(cleanLabel).filter(Boolean)).filter((t) => t.length);
     sc.headings = hasId(key) ? [] : uniq(r.headings.map(cleanLabel), (x) => x);
-    for (const m of r.menus) if (m.href) enqueue(m.href, key, `menu ${cleanLabel(m.label)}`);
-    for (const l of r.links) enqueue(l.to, key, `link ${cleanLabel(l.label)}`);
+    if (!REPORT_MODE) {
+      for (const m of r.menus) if (m.href) enqueue(m.href, key, `menu ${cleanLabel(m.label)}`);
+      for (const l of r.links) enqueue(l.to, key, `link ${cleanLabel(l.label)}`);
+    }
     for (const t of await openToggles(page, key)) {
       const label = cleanLabel(t.label);
       if (label && !sc.menus.some((m) => m.label === label)) sc.menus.push({ label, role: 'dropdown item' });
-      if (t.href) enqueue(t.href, key, `menu ${label}`);
+      if (t.href && !REPORT_MODE) enqueue(t.href, key, `menu ${label}`);
     }
-    await clickRouteless(page, key, sc.menus.filter((m) => m.role === 'menuitem').map((m) => m.label).concat(sc.tabs));
+    if (REPORT_MODE) await runReport(page, sc);
+    else await clickRouteless(page, key, sc.menus.filter((m) => m.role === 'menuitem').map((m) => m.label).concat(sc.tabs));
   } catch (e) {
     sc.error = (e as Error).message.split('\n')[0].slice(0, 200);
   }
@@ -221,6 +287,7 @@ function save(done: boolean) {
   const api = [...apis.values()].sort((a, b) => a.path.localeCompare(b.path));
   writeFileSync(join(OUT, 'screens.json'), JSON.stringify([...screens.values()], null, 1));
   writeFileSync(join(OUT, 'api.json'), JSON.stringify(api, null, 1));
+  writeFileSync(join(OUT, 'request-shapes.json'), JSON.stringify(Object.fromEntries(reqShapes), null, 1));
   writeFileSync(join(OUT, 'summary.json'), JSON.stringify({
     done, started: new Date(t0).toISOString(), minutes: +((Date.now() - t0) / 60000).toFixed(1),
     screens: screens.size, queued_left: queue.length, routes_seen: seen.size, api_calls: api.length,
@@ -245,7 +312,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     await s.signIn();
     armed = true;
     console.log(`signed in; read-only from here; out ${OUT}`);
-    enqueue(page.url(), '', 'start');
+    if (REPORT_MODE) for (const r of REPORT_ROUTES) { seen.add(routeKey(BASE + r)); queue.push({ url: BASE + r, from: '', via: 'report list' }); }
+    else enqueue(page.url(), '', 'start');
     let n = 0;
     while (queue.length && screens.size < MAX_ROUTES && (Date.now() - t0) / 60000 < MAX_MINUTES) {
       const item = queue.shift()!;
