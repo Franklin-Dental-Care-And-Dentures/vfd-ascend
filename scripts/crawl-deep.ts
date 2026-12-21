@@ -21,16 +21,20 @@ import { ACTING_PATH, cleanLabel, maskPath, reportPostAllowed, routeKey, shape }
 const MAX_DEPTH = Number(process.env.VFD_DEEP_DEPTH ?? 6);
 const MAX_MINUTES = Number(process.env.VFD_DEEP_MINUTES ?? 180);
 const MAX_STATES = Number(process.env.VFD_DEEP_STATES ?? 5000);
-const PER_STATE = Number(process.env.VFD_DEEP_PER_STATE ?? 80);
-const SETTLE_MS = Number(process.env.VFD_DEEP_SETTLE_MS ?? 1200);
+const PER_STATE = Number(process.env.VFD_DEEP_PER_STATE ?? 60);
+const SETTLE_MS = Number(process.env.VFD_DEEP_SETTLE_MS ?? 800);
 const ROOTS_FILE = process.env.VFD_DEEP_ROOTS ?? '';
 const TEST_PATIENT = (process.env.VFD_DEEP_PATIENT ?? 'Testa Frontdesk').split(' ');
+// Stages (Dewayne 14:25 ET 2026-12-21): only the starting screens whose route matches VFD_DEEP_ONLY; the test
+// patient's record only when VFD_DEEP_WITH_PATIENT is not 0; VFD_DEEP_NO_DASHBOARD=1 drops the dashboard start.
+const ONLY = process.env.VFD_DEEP_ONLY ? new RegExp(process.env.VFD_DEEP_ONLY, 'i') : null;
+const WITH_PATIENT = process.env.VFD_DEEP_WITH_PATIENT !== '0';
 const stamp = new Date().toISOString().replace(/[:.]/g, '-');
 const OUT = process.env.VFD_CRAWL_OUT ?? join('/home/npreg/ascend-map', `deep-${stamp}`);
 
 // Never clicked in the deep walk. New / Add / Edit / Open are allowed: they open a form whose fields are read, then it
 // is closed; anything that would keep or send it is on this list, and the network block stops a write regardless.
-export const NEVER_DEEP = /\b(log ?out|sign ?out|exit|delete|remove|void|cancel appointment|cancel claim|save|save and close|submit|send|resend|post|pay|charge|refund|apply payment|sign|e-?sign|merge|transfer|import|upload|export|download|print|fax|e-?mail|text|sms|call|dial|ok|yes|confirm|continue|accept|approve|deny|finali[sz]e|archive|restore|lock|unlock|enable|disable|deactivate|inactivate|reactivate|reset|change password|deposit|close out|close day|batch|process|generate statements?|run batch|write ?off|discard|undo|revert|check ?in|check ?out|seat|dismiss|complete|mark|break|missed|no show|move to|swap|duplicate|copy to|attach|detach|link|unlink|scan|capture|take photo|webcam|launch|remote|support|chat|feedback|help)\b/i;
+export const NEVER_DEEP = /\b(log ?out|sign ?out|exit|delete|remove|void|cancel appointment|cancel claim|save|save and close|submit|send|resend|post|pay|charge|refund|apply payment|sign|e-?sign|merge|transfer|import|upload|export|download|print|fax|e-?mail|text|sms|call|dial|ok|yes|confirm|continue|accept|approve|deny|finali[sz]e|archive|restore|lock|unlock|enable|disable|deactivate|inactivate|reactivate|reset|change password|deposit|close out|close day|batch|process|generate statements?|run batch|write ?off|discard|undo|revert|check ?in|check ?out|seat|dismiss|complete|mark|break|missed|no show|move to|swap|duplicate|copy to|attach|detach|link|unlink|scan|capture|take photo|webcam|launch|remote|support|chat|feedback|help|imaging|x-?rays?|go ?to imaging)\b/i;
 
 const CLICKABLE = [
   'a[href]', 'button', 'summary', '[role=tab]', '[role=menuitem]', '[role=menuitemradio]', '[role=menuitemcheckbox]',
@@ -49,6 +53,9 @@ const apis = new Map<string, Api>();
 const states = new Map<string, State>();
 const stomp = new Map<string, number>();
 const t0 = Date.now();
+const rootQueue: string[] = [];
+const rootSeen = new Set<string>();
+let lastLog = Date.now();
 let armed = false;
 const minutes = () => (Date.now() - t0) / 60000;
 const outOfTime = () => minutes() >= MAX_MINUTES || states.size >= MAX_STATES;
@@ -99,6 +106,10 @@ async function controls(page: Page): Promise<Ctl[]> {
       if ((e as HTMLInputElement).disabled || e.getAttribute('aria-disabled') === 'true') continue;
       // record rows, grid cells and calendar blocks carry patient names and open one record each: never read or clicked
       if (e.closest('tbody, [role=row], [role=gridcell], .fc-event, .fc-content, .ui-grid-row, .ag-row, .appointment-block, .k-event')) continue;
+      // the app's own main menu leads to other screens, each walked from its own start; pickers and option lists
+      // are values, not screens
+      if (e.closest('nav, header, aside, [role=navigation], .navbar, .side-nav, .sidebar, .main-menu, .left-nav')) continue;
+      if (e.getAttribute('role') === 'option' || e.closest('.uib-datepicker-popup, .datepicker, .timepicker, .ui-select-choices, [role=listbox], .k-calendar, .pika-single')) continue;
       const label = ((e.getAttribute('aria-label') || (e as HTMLElement).innerText || e.getAttribute('title')
         || (e as HTMLInputElement).value || e.getAttribute('uib-tooltip') || '') as string).replace(/\s+/g, ' ').trim().slice(0, 80);
       const tag = e.tagName.toLowerCase();
@@ -137,8 +148,9 @@ function sigOf(route: string, ctls: Ctl[]): string {
 }
 
 async function settle(page: Page) {
-  await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {});
-  await page.waitForFunction(() => !document.querySelector('.spinner:not(.ng-hide), .loading:not(.ng-hide), [aria-busy=true]'), null, { timeout: 20000 }).catch(() => {});
+  await page.waitForLoadState('networkidle', { timeout: 4000 }).catch(() => {});
+  await page.waitForFunction(() => !Array.from(document.querySelectorAll('.spinner, .loading, [aria-busy=true]'))
+    .some((e) => (e as HTMLElement).getBoundingClientRect().width > 0), null, { timeout: 6000 }).catch(() => {});
   await page.waitForTimeout(SETTLE_MS);
 }
 
@@ -185,7 +197,11 @@ async function walk(page: Page, rootUrl: string, path: string[], depth: number):
   const sig = sigOf(route, ctls);
   if (states.has(sig)) return;
   const st = await record(page, sig, path, depth, ctls);
-  if (states.size % 25 === 0) { save(false); console.log(`${states.size} states, ${apis.size} calls, ${minutes().toFixed(0)} min`); }
+  if (states.size % 5 === 0 || Date.now() - lastLog > 120000) {
+    lastLog = Date.now();
+    save(false);
+    console.log(`${states.size} states, ${rootQueue.length} screens queued, ${apis.size} calls, ${minutes().toFixed(0)} min; now ${route} ${st.path.join(' > ').slice(-80)}`);
+  }
   if (depth >= MAX_DEPTH) return;
   const todo = ctls.filter((c) => !NEVER_DEEP.test(c.label) && !(c.tag === 'a' && /^(https?:)?\/\//.test(c.label))).slice(0, PER_STATE);
   for (const c of todo) {
@@ -203,7 +219,13 @@ async function walk(page: Page, rootUrl: string, path: string[], depth: number):
     if (!(await clickByNth(page, c.nth))) continue;
     const after = page.url();
     if (!after.includes(LIVE_HOST)) { await page.goBack().catch(() => {}); continue; }
-    await walk(page, after !== before && !path.length ? after : rootUrl, after !== before && !path.length ? [] : [...path, c.nth], depth + 1);
+    if (routeKey(after) !== routeKey(before)) {
+      // another screen: queue it as a start of its own, do not wander into it from here
+      const k = routeKey(after);
+      if (!rootSeen.has(k)) { rootSeen.add(k); rootQueue.push(after); }
+      continue;
+    }
+    await walk(page, rootUrl, [...path, c.nth], depth + 1);
   }
 }
 
@@ -217,10 +239,11 @@ async function testPatientUrl(s: AscendSession): Promise<string> {
 }
 
 function roots(): string[] {
-  const out = new Set<string>([`${BASE}/pm#dashboard`]);
+  const out = new Set<string>(process.env.VFD_DEEP_NO_DASHBOARD === '1' ? [] : [`${BASE}/pm#dashboard`]);
   if (ROOTS_FILE && existsSync(ROOTS_FILE)) {
     for (const sc of JSON.parse(readFileSync(ROOTS_FILE, 'utf8')) as { route: string }[]) {
       if (sc.route.includes(':id') || /#(\w+Tab|accordion\w*)$/.test(sc.route)) continue; // in-page anchors, record screens
+      if (ONLY && !ONLY.test(sc.route)) continue;
       out.add(BASE + sc.route);
     }
   }
@@ -233,6 +256,7 @@ function save(done: boolean) {
   writeFileSync(join(OUT, 'api.json'), JSON.stringify([...apis.values()].sort((a, b) => a.path.localeCompare(b.path)), null, 1));
   writeFileSync(join(OUT, 'live-updates.json'), JSON.stringify(Object.fromEntries(stomp), null, 1));
   writeFileSync(join(OUT, 'summary.json'), JSON.stringify({ done, started: new Date(t0).toISOString(), minutes: +minutes().toFixed(1),
+    screens_queued: rootQueue.length,
     states: states.size, routes: new Set([...states.values()].map((s) => s.route)).size, api_calls: apis.size,
     blocked: [...apis.values()].filter((a) => a.blocked).map((a) => `${a.method} ${a.path}`),
     live_update_kinds: stomp.size }, null, 1));
@@ -243,6 +267,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const s = new AscendSession(guard);
   const page = await s.open();
   await s.context!.route('**/*', guardRoute);
+  // a pop-up or new tab (an imaging viewer, a help page) is closed at once; the walk stays on its own page
+  s.context!.on('page', (p) => { if (p !== page) p.close().catch(() => {}); });
   page.on('response', async (res) => {
     const ct = res.headers()['content-type'] ?? '';
     const body = ct.includes('json') ? await res.json().catch(() => undefined) : undefined;
@@ -264,10 +290,12 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     await s.signIn();
     armed = true;
     const list = roots();
-    const pt = await testPatientUrl(s).catch(() => '');
+    const pt = WITH_PATIENT ? await testPatientUrl(s).catch(() => '') : '';
     if (pt) list.splice(1, 0, pt);
     console.log(`signed in; read-only; ${list.length} roots; test patient ${pt ? 'found' : 'NOT found'}; out ${OUT}`);
-    for (const url of list) {
+    for (const u of list) { const k = routeKey(u); if (!rootSeen.has(k)) { rootSeen.add(k); rootQueue.push(u); } }
+    while (rootQueue.length) {
+      const url = rootQueue.shift()!;
       if (outOfTime()) break;
       if (!(await replay(page, url, []))) continue;
       await walk(page, url, [], 0);
