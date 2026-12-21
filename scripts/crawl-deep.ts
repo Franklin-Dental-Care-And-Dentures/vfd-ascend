@@ -30,6 +30,9 @@ const TEST_PATIENT = (process.env.VFD_DEEP_PATIENT ?? 'Testa Frontdesk').split('
 const ONLY = process.env.VFD_DEEP_ONLY ? new RegExp(process.env.VFD_DEEP_ONLY, 'i') : null;
 const WITH_PATIENT = process.env.VFD_DEEP_WITH_PATIENT !== '0';
 const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+// Carry on from a run that stopped at its cap (decision 2794: as many runs as it takes): the folder of that run; its
+// queue.json gives the screens it did not finish and the screens it had already found.
+const RESUME = process.env.VFD_DEEP_RESUME ?? '';
 const OUT = process.env.VFD_CRAWL_OUT ?? join('/home/npreg/ascend-map', `deep-${stamp}`);
 
 // Never clicked in the deep walk. New / Add / Edit / Open are allowed: they open a form whose fields are read, then it
@@ -55,6 +58,7 @@ const stomp = new Map<string, number>();
 const t0 = Date.now();
 const rootQueue: string[] = [];
 const rootSeen = new Set<string>();
+let current = '';   // the start screen being walked now; unfinished if the run stops in it
 let lastLog = Date.now();
 let armed = false;
 const minutes = () => (Date.now() - t0) / 60000;
@@ -260,6 +264,9 @@ function save(done: boolean) {
     states: states.size, routes: new Set([...states.values()].map((s) => s.route)).size, api_calls: apis.size,
     blocked: [...apis.values()].filter((a) => a.blocked).map((a) => `${a.method} ${a.path}`),
     live_update_kinds: stomp.size }, null, 1));
+  // what is left for the next run: the unfinished start first, then the queue (stays on CT 115, never in the map doc)
+  writeFileSync(join(OUT, 'queue.json'), JSON.stringify({ remaining: current ? [current, ...rootQueue] : [...rootQueue],
+    seen: [...rootSeen] }, null, 1), { mode: 0o600 });
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
@@ -289,16 +296,24 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   try {
     await s.signIn();
     armed = true;
-    const list = roots();
-    const pt = WITH_PATIENT ? await testPatientUrl(s).catch(() => '') : '';
-    if (pt) list.splice(1, 0, pt);
-    console.log(`signed in; read-only; ${list.length} roots; test patient ${pt ? 'found' : 'NOT found'}; out ${OUT}`);
-    for (const u of list) { const k = routeKey(u); if (!rootSeen.has(k)) { rootSeen.add(k); rootQueue.push(u); } }
+    if (RESUME) {
+      const q = JSON.parse(readFileSync(join(RESUME, 'queue.json'), 'utf8')) as { remaining: string[]; seen: string[] };
+      for (const k of q.seen) rootSeen.add(k);
+      rootQueue.push(...q.remaining);
+      console.log(`signed in; read-only; resuming ${RESUME}: ${q.remaining.length} screens left; out ${OUT}`);
+    } else {
+      const list = roots();
+      const pt = WITH_PATIENT ? await testPatientUrl(s).catch(() => '') : '';
+      if (pt) list.splice(1, 0, pt);
+      console.log(`signed in; read-only; ${list.length} roots; test patient ${pt ? 'found' : 'NOT found'}; out ${OUT}`);
+      for (const u of list) { const k = routeKey(u); if (!rootSeen.has(k)) { rootSeen.add(k); rootQueue.push(u); } }
+    }
     while (rootQueue.length) {
-      const url = rootQueue.shift()!;
       if (outOfTime()) break;
-      if (!(await replay(page, url, []))) continue;
-      await walk(page, url, [], 0);
+      const url = rootQueue.shift()!;
+      current = url;
+      if (await replay(page, url, [])) await walk(page, url, [], 0);
+      if (!outOfTime()) current = '';
     }
     save(!outOfTime());
     console.log(`done: ${states.size} states, ${apis.size} calls, ${stomp.size} live-update kinds, ${minutes().toFixed(0)} min`);
