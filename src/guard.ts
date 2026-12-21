@@ -22,7 +22,8 @@ export function verdict(s: GuardState, now: Date): Verdict {
     return { ok: false, why: `sign-in stopped (${s.stopped.why}) since ${s.stopped.at}; a person clears it` };
   }
   const today = etDay(now);
-  const fails = s.attempts.filter((a) => !a.ok && etDay(new Date(a.at)) === today).length;
+  // failures a person has cleared no longer count toward the day's cap (Dewayne 13:48 ET 2026-12-21)
+  const fails = s.attempts.filter((a) => !a.ok && etDay(new Date(a.at)) === today && !(s.cleared_at && a.at <= s.cleared_at)).length;
   if (fails >= FAILS_PER_DAY) {
     return { ok: false, why: `${fails} failed sign-ins today; none more until tomorrow` };
   }
