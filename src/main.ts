@@ -1,6 +1,9 @@
 // The Ascend link as a service (deploy/vfd-ascend.service, user npreg on CT 115): one signed-in Ascend session and
 // the tool server Vida's engine dials, checked by the link key.
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { blockReader, getBlocks } from './blocks.ts';
+import { setBlocks } from './booking.ts';
 import { KEY_FILE, LISTEN_HOST, LISTEN_PORT, STAFF_CA_FILE, STAFF_KEY_FILE, STAFF_URL, STATE_DIR } from './config.ts';
 import { SignInGuard } from './guard.ts';
 import { readKey } from './key.ts';
@@ -13,7 +16,9 @@ const key = readKey(KEY_FILE);
 const session = new AscendSession(new SignInGuard(STATE_DIR));
 useAscend(session);
 if (STAFF_URL) {
-  useStaff(poster({ url: STAFF_URL, key: readKey(STAFF_KEY_FILE), ca: readFileSync(STAFF_CA_FILE) }));
+  const staff = { url: STAFF_URL, key: readKey(STAFF_KEY_FILE), ca: readFileSync(STAFF_CA_FILE) };
+  useStaff(poster(staff));
+  setBlocks(blockReader(getBlocks(staff), join(STATE_DIR, 'blocks.json')));   // decision 2809
   console.log(`leave_note stores staff messages at ${STAFF_URL}`);
 } else {
   console.log('leave_note is off: VFD_STAFF_URL is not set');

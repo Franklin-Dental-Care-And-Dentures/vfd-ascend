@@ -26,6 +26,7 @@
 // A visit booked from the clinical note's NV line (decisions 2731, 2734) carries its title and note: book's optional
 // other (the appointment's Other box, Ascend's reasonOther, at most 90 characters) and note (its Note), saved as the
 // appointment's fields other and note (TEST 72486) and checked on read-back like the rest.
+import { type Block, type ReadBlocks, blockOn, noBlocks } from './blocks.ts';
 import { CREATED, ageOn, type Caller } from './patients.ts';
 import { coverage, insuranceAllows } from './insurance.ts';
 import { COUNT_FROM, STRIKES_REFUSE, dobOf, strikeDates, strikesInForce } from './lookup.ts';
@@ -152,21 +153,38 @@ async function slotsBetween(s: Caller, col: Column, from: string, to: string): P
     .filter((x) => x?.operatory?.id === col.operatory && col.providers.includes(x?.provider?.id));
 }
 
+// The times staff blocked for Vida (decision 2809), read on every look for openings; main.ts sets the reader.
+let readBlocks: ReadBlocks = noBlocks;
+export const setBlocks = (r: ReadBlocks): void => { readBlocks = r; };
+
+type Found = { opening: Opening; slot: Slot };
+// The openings a visit of this length can take without running into a blocked time; each block that took one out is
+// added to skipped, once.
+export function clearOf(found: Found[], blocks: Block[], minutes: number, skipped: Block[]): Found[] {
+  return found.filter((x) => {
+    const b = blockOn(blocks, x.opening.date, x.opening.time, minutes);
+    if (b && !skipped.includes(b)) skipped.push(b);
+    return !b;
+  });
+}
+
 // The openings for a visit kind, on its doctor's schedule (decisions 2746, 2747).
 // only: one doctor's openings and no other's (a patient under 18, Dr. Rai).
 export async function openings(s: Caller, kind: string, inPain: boolean, nowMs: number, only?: RegExp, teeth = 1) {
   const col = await columnAndDoctors(s, kind, only, teeth);
-  return { col, found: await search(s, col, kind, inPain, nowMs) };
+  const skipped: Block[] = [];
+  const blocks = await readBlocks();
+  return { col, found: await search(s, col, kind, inPain, nowMs, (f) => clearOf(f, blocks, col.minutes, skipped)), skipped };
 }
 
 // A pain Limited: days 0-6 only. Every other visit: days 7-21; when none is open there, the earliest after day 21
 // (searched to day 60).
-async function search(s: Caller, col: Column, kind: string, inPain: boolean, nowMs: number) {
+async function search(s: Caller, col: Column, kind: string, inPain: boolean, nowMs: number, clear: (f: Found[]) => Found[]) {
   const today = local(nowMs).date;
-  if (kind === 'limited' && inPain) return offerable(await slotsBetween(s, col, today, addDays(today, PAIN_LAST_DAY)), nowMs, kind, true);
-  let found = offerable(await slotsBetween(s, col, addDays(today, WINDOW_FIRST_DAY), addDays(today, WINDOW_AIM_LAST_DAY)), nowMs, kind);
+  if (kind === 'limited' && inPain) return clear(offerable(await slotsBetween(s, col, today, addDays(today, PAIN_LAST_DAY)), nowMs, kind, true));
+  let found = clear(offerable(await slotsBetween(s, col, addDays(today, WINDOW_FIRST_DAY), addDays(today, WINDOW_AIM_LAST_DAY)), nowMs, kind));
   if (!found.length) {
-    found = offerable(await slotsBetween(s, col, addDays(today, WINDOW_AIM_LAST_DAY + 1), addDays(today, WINDOW_SEARCH_LAST_DAY)), nowMs, kind);
+    found = clear(offerable(await slotsBetween(s, col, addDays(today, WINDOW_AIM_LAST_DAY + 1), addDays(today, WINDOW_SEARCH_LAST_DAY)), nowMs, kind));
   }
   return found;
 }
@@ -201,11 +219,13 @@ export async function findOpenTimes(s: Caller, a: Record<string, any>, nowMs = D
     const p = (await s.call('GET', `/patient/${pid}`)).json as any;
     if (p?.id && (await minorRule(s, p, nowMs)) === 'only') only = MINOR_DOCTOR;
   }
-  let opens = (await openings(s, a.visit_kind, Boolean(a.in_pain), nowMs, only, teeth)).found.map((x) => x.opening);
+  const { found, skipped } = await openings(s, a.visit_kind, Boolean(a.in_pain), nowMs, only, teeth);
+  let opens = found.map((x) => x.opening);
   if (a.day) opens = opens.filter((o) => o.date === a.day);
   if (a.time_of_day === 'morning') opens = opens.filter((o) => o.time < NOON);
   else if (a.time_of_day === 'afternoon') opens = opens.filter((o) => o.time >= NOON);
-  return { ok: true, openings: opens };
+  // the blocked times that took an opening out, so Vida can say why a day is passed over (decision 2810)
+  return { ok: true, openings: opens, ...(skipped.length ? { blocked: skipped.map(({ date, from, to, message }) => ({ date, from, to, message })) } : {}) };
 }
 
 const rowsOf = (j: any): any[] => (Array.isArray(j) ? j : j?.appointments ?? []);
