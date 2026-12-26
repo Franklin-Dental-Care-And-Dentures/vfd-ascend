@@ -6,6 +6,7 @@ import { blockReader, getBlocks } from './blocks.ts';
 import { setBlocks } from './booking.ts';
 import { KEY_FILE, LISTEN_HOST, LISTEN_PORT, STAFF_CA_FILE, STAFF_KEY_FILE, STAFF_URL, STATE_DIR } from './config.ts';
 import { SignInGuard } from './guard.ts';
+import { keepToday } from './today.ts';
 import { readKey } from './key.ts';
 import { poster } from './notes.ts';
 import { startServer } from './server.ts';
@@ -43,4 +44,6 @@ process.on('SIGINT', () => void stop('SIGINT'));
 session.ensureSignedIn().then(
   () => console.log('signed in to Ascend'),
   (e) => console.error('sign-in at start failed:', String((e as Error)?.message ?? e).split('\n')[0].slice(0, 200)),
-);
+).then(() => {
+  if (STAFF_URL) keepToday(session, poster({ url: STAFF_URL, key: readKey(STAFF_KEY_FILE), ca: readFileSync(STAFF_CA_FILE) })).start();   // decision 2933
+});
